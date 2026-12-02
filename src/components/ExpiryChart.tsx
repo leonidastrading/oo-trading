@@ -16,6 +16,7 @@ import type { CloseAnalysis } from "@/lib/options";
 import { money, strike } from "./format";
 
 const WINDOWS = [
+  { label: "±25", pts: 25 },
   { label: "±50", pts: 50 },
   { label: "±100", pts: 100 },
   { label: "±3%", pts: Infinity },
@@ -26,20 +27,24 @@ const compact = (v: number) =>
   Math.abs(v) >= 1000 ? `${v < 0 ? "−" : ""}$${(Math.abs(v) / 1000).toFixed(Math.abs(v) >= 10000 ? 0 : 1)}k` : money(v);
 
 export function ExpiryChart({ analysis, underlying }: { analysis: CloseAnalysis; underlying: string }) {
-  const [win, setWin] = useState(1);
+  const [win, setWin] = useState(WINDOWS.findIndex((w) => w.label === "±100"));
   // Remember the chosen window on this device (restored after hydration; storage may be blocked).
   useEffect(() => {
     void Promise.resolve().then(() => {
       try {
-        const i = Number(localStorage.getItem("expiryChart.window"));
-        if (localStorage.getItem("expiryChart.window") !== null && Number.isInteger(i) && i >= 0 && i < WINDOWS.length) setWin(i);
+        // Saved by label, so adding a window doesn't move the choice. (An old numeric save maps to the label it meant.)
+        const v = localStorage.getItem("expiryChart.window");
+        const legacy = ["±50", "±100", "±3%", "±5%"];
+        const label = v !== null && /^\d+$/.test(v) ? legacy[Number(v)] : v;
+        const i = WINDOWS.findIndex((w) => w.label === label);
+        if (i >= 0) setWin(i);
       } catch {}
     });
   }, []);
   const choose = (i: number) => {
     setWin(i);
     try {
-      localStorage.setItem("expiryChart.window", String(i));
+      localStorage.setItem("expiryChart.window", WINDOWS[i].label);
     } catch {}
   };
   const gid = useId().replace(/:/g, "");
