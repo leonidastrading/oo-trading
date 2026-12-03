@@ -144,6 +144,7 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
   const [style, setStyle] = useState<Style>("candles");
   const [daily, setDaily] = useState<SpxDailyData | null>(null);
   const [showSma, setShowSma] = useState(true);
+  const [showPrev, setShowPrev] = useState(false);
   // Which SMA periods to draw: chosen in Settings (saved on the server, so every device matches).
   const [smaPeriods, setSmaPeriods] = useState<number[]>(DEFAULT_SMAS);
   useEffect(() => {
@@ -164,17 +165,18 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
       setTf(stored("spxChart.tf", TIMEFRAMES.map((t) => t.key), "1m"));
       setStyle(stored("spxChart.style", STYLES.map((t) => t.key), "candles"));
       setShowSma(stored("spxChart.sma", ["on", "off"], "on") === "on");
+      setShowPrev(stored("spxChart.prevClose", ["on", "off"], "off") === "on");
     });
   }, []);
 
   useEffect(() => {
-    // Daily closes feed the daily view and the SMA lines.
-    if ((tf !== "D" && !showSma) || daily) return;
+    // Daily closes feed the daily view, the SMA lines and the previous-close line.
+    if ((tf !== "D" && !showSma && !showPrev) || daily) return;
     fetch("/api/spx-daily", { cache: "no-store" })
       .then((r) => r.json())
       .then((d: SpxDailyData) => setDaily(d))
       .catch(() => setDaily({ bars: [], error: "Couldn't load daily bars" }));
-  }, [tf, daily, showSma]);
+  }, [tf, daily, showSma, showPrev]);
 
   useEffect(() => {
     const isDaily = tf === "D";
@@ -264,6 +266,9 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
     // Intraday price range: the bars plus label headroom (a little above, more below for entry labels), stretched
     // to keep the best-close line(s) on screen.
     const bestLevels = [bestPrice, bestHigh].filter((p): p is number => p !== null);
+    // Previous session's close (the last daily close before this session), drawn in yellow when switched on.
+    const prevClose = showPrev ? ([...(daily?.bars ?? [])].reverse().find((b) => b.time < dayStart)?.close ?? null) : null;
+    if (prevClose !== null && !isDaily) bestLevels.push(prevClose);
     if (!isDaily) {
       series.applyOptions({
         autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
@@ -280,7 +285,17 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
         },
       });
     }
-    for (const price of bestLevels) {
+    if (prevClose !== null) {
+      series.createPriceLine({
+        price: prevClose,
+        color: css("--accent", "#e0b73b"),
+        lineWidth: 1,
+        lineStyle: LineStyle.Solid,
+        axisLabelVisible: true,
+        title: "prev close",
+      });
+    }
+    for (const price of bestLevels.filter((p) => p !== prevClose)) {
       series.createPriceLine({
         price,
         color: css("--gain", "#3fb59d"),
@@ -560,7 +575,7 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
       chart.remove();
       chartRef.current = null;
     };
-  }, [data, daily, tf, style, bestPrice, bestHigh, bestPnl, names, showSma, smaPeriods]);
+  }, [data, daily, tf, style, bestPrice, bestHigh, bestPnl, names, showSma, smaPeriods, showPrev]);
 
   // Between candle fetches (every minute), move the last candle with the live SPX quote (every 15 s on Live).
   const spotLast = spot?.last ?? null;
@@ -649,6 +664,17 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
             ))}
           </span>
         )}
+        <button
+          onClick={() => {
+            setShowPrev(!showPrev);
+            store("spxChart.prevClose", showPrev ? "off" : "on");
+          }}
+          aria-pressed={showPrev}
+          title="Show or hide the previous session's close (yellow line)"
+          className={`shrink-0 rounded-md px-2 py-1 ${showPrev ? "bg-surface-2 text-accent" : "text-ink-2 hover:text-ink"}`}
+        >
+          Prev close
+        </button>
       </div>
       {(error || (data?.meta.errors.length ?? 0) > 0) && <p className="text-sm text-loss">{error ?? data?.meta.errors.join(" · ")}</p>}
       {data && !data.bars.length ? (
