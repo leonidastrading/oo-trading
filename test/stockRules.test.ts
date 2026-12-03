@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { cardToPrefill } from "../src/lib/stocks/scoutCard";
 import {
   adoptChecks,
+  reopenDryClosed,
   removeDryStops,
   ideaPrefill,
   tradeCapPct,
@@ -449,5 +450,24 @@ describe("dry run without stops", () => {
     // Closing a reopened idea later still scores R against the original stop.
     const done = closeOut({ ...re, plannedRisk: 500 }, 210, NOWX, "manual", {});
     expect(done.r).toBe(Number(((done.shadowPl ?? 0) / 500).toFixed(2)));
+  });
+});
+
+describe("dry run holds every pick", () => {
+  const NOWX = Date.parse("2026-12-03T15:00:00Z");
+  const base = trade({});
+  it("reopens closed dry ideas of any kind, folds partial exits back, and leaves live ones alone", () => {
+    const manual = { ...base, id: "m", ticker: "MAN", mode: "dry", status: "closed", exitReason: "manual", exitPrice: 210, exitTime: NOWX - 3600_000, pl: 10, shadowPl: 4943, r: 0.5 } as Trade;
+    const parent = { ...base, id: "p", ticker: "PAR", mode: "dry", status: "open", shares: 750, shadowShares: 750, plannedRisk: 7500, stop: 0 } as Trade;
+    const slice = { ...parent, id: "q", partialOf: "p", status: "closed", exitReason: "manual", exitPrice: 55, shares: 250, shadowShares: 250, plannedRisk: 2500 } as Trade;
+    const live = { ...manual, id: "l", ticker: "LIVE", mode: "live" } as Trade;
+    const r = reopenDryClosed([manual, parent, slice, live], NOWX);
+    expect(r.removed).toEqual(["q"]);
+    expect(r.reopened).toEqual(["MAN"]);
+    const m = r.changed.find((x) => x.id === "m")!;
+    expect(m).toMatchObject({ status: "open", exitPrice: null, exitReason: null, pl: null, shadowPl: null, r: null });
+    expect(m.notes.at(-1)).toMatch(/Reopened: it had been closed by hand at 210/);
+    expect(r.changed.find((x) => x.id === "p")).toMatchObject({ shares: 1000, shadowShares: 1000, plannedRisk: 10000 });
+    expect(r.changed.some((x) => x.id === "l")).toBe(false);
   });
 });

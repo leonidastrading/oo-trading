@@ -28,6 +28,7 @@ import {
   starterShares,
   orderShares,
   removeDryStops,
+  reopenDryClosed,
   splitForPartial,
   openPlSample,
   type EquitySample,
@@ -1074,7 +1075,8 @@ export async function reconcile(): Promise<{ checked: number; changes: string[] 
           if (t.status === "open" && last !== null && regularSession(now)) {
             // Dry run has no stops (stop 0): only a target, a time exit or a manual close ends a trade.
             const stopHit = t.stop > 0 && (t.direction === "long" ? last <= t.stop : last >= t.stop);
-            const tgtHit = !!t.target && (t.direction === "long" ? last >= t.target : last <= t.target);
+            // Dry run holds every pick: a target is only drawn, it doesn't close the trade.
+            const tgtHit = false;
             if (stopHit || tgtHit) {
               const done = closeOut(t, stopHit ? t.stop : t.target!, now, stopHit ? "stop" : "target", await marksAt(t, Date.now(), quotes));
               await saveTrade(done);
@@ -1082,10 +1084,7 @@ export async function reconcile(): Promise<{ checked: number; changes: string[] 
               changes.push(`${t.ticker}: paper ${stopHit ? "stop" : "target"}`);
               continue;
             }
-            if (timeExitDue(t, now)) {
-              await closeTradeUnlocked(t, "time", q);
-              changes.push(`${t.ticker}: paper time exit`);
-            }
+            // No time exits in dry run either.
           }
           continue;
         }
@@ -1358,6 +1357,29 @@ export async function migrateDryNoStops(): Promise<{ reopened: string[]; unstopp
         text: `DRY RUN — stops removed: ${r.unstopped.length} open idea(s) lost their stop${r.reopened.length ? `; reopened ${r.reopened.length} stopped-out idea(s): ${r.reopened.join(", ")}` : ""}`,
       });
     return { reopened: r.reopened, unstopped: r.unstopped };
+  });
+}
+
+/** One-time reopening of every closed dry-run idea (see reopenDryClosed), backed up first; runs once. */
+export async function migrateDryReopenAll(): Promise<{ reopened: string[] } | null> {
+  const FLAG = "stocks:migration:dry-reopen-all:v1";
+  if (await store().get(FLAG)) return null;
+  return withLock(async () => {
+    if (await store().get(FLAG)) return null;
+    const all = await store().hgetall<Trade>(KEYS.stockTrades);
+    await store().set("stocks:backup:before-dry-reopen-all", JSON.stringify(all));
+    const now = Date.now();
+    const r = reopenDryClosed(Object.values(all), now);
+    for (const t of r.changed) await saveTrade(t);
+    if (r.removed.length) await store().hdel(KEYS.stockTrades, ...r.removed);
+    await store().set(FLAG, String(now));
+    if (r.changed.length || r.removed.length)
+      await log({
+        kind: "change",
+        mode: "dry",
+        text: `DRY RUN — every pick is held: reopened ${r.reopened.length} closed idea(s)${r.reopened.length ? ` (${r.reopened.join(", ")})` : ""}${r.removed.length ? `; ${r.removed.length} partial exit(s) undone` : ""}`,
+      });
+    return { reopened: r.reopened };
   });
 }
 

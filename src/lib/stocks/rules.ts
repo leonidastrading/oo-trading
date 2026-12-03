@@ -1274,3 +1274,69 @@ export function removeDryStops(trades: Trade[], now: number): { changed: Trade[]
   }
   return { changed, reopened, unstopped };
 }
+
+/**
+ * Reopen every closed dry-run idea, whatever closed it (target, time exit, a manual close, the kill switch),
+ * so each pick is held from its entry. A partial exit's slice is folded back into the idea it came from and
+ * goes away. Live trades are not touched. Pure.
+ */
+export function reopenDryClosed(trades: Trade[], now: number): { changed: Trade[]; removed: string[]; reopened: string[] } {
+  const when = new Date(now).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  const byId = new Map(trades.map((t) => [t.id, { ...t, notes: Array.isArray(t.notes) ? [...t.notes] : [] } as Trade]));
+  const touched = new Set<string>();
+  const removed: string[] = [];
+  const reopened: string[] = [];
+  const day = (ms: number | null | undefined) => (ms ? new Date(ms).toLocaleDateString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric" }) : "?");
+  const clearExit = (t: Trade) =>
+    Object.assign(t, {
+      status: "open",
+      exitPrice: null,
+      exitTime: null,
+      exitReason: null,
+      exitOrderId: null,
+      pl: null,
+      plPct: null,
+      r: null,
+      shadowPl: null,
+      spyExit: null,
+      benchExit: null,
+      excess: null,
+      excessR: null,
+      benchExcess: null,
+      benchExcessR: null,
+      postMortem: null,
+    });
+  // Partial slices first: their shares go back to the idea they were cut from.
+  for (const t of byId.values()) {
+    if (t.mode !== "dry" || !t.partialOf || (t.status !== "closed" && t.status !== "closing")) continue;
+    const parent = byId.get(t.partialOf);
+    if (!parent) continue;
+    parent.shares += t.shares;
+    parent.shadowShares += t.shadowShares;
+    if (parent.fullShadowShares != null && t.fullShadowShares != null) parent.fullShadowShares += t.fullShadowShares;
+    if (parent.plannedRisk != null && t.plannedRisk != null) parent.plannedRisk = Math.round((parent.plannedRisk + t.plannedRisk) * 100) / 100;
+    if (parent.shadowPosition != null && t.shadowPosition != null) parent.shadowPosition = Math.round((parent.shadowPosition + t.shadowPosition) * 100) / 100;
+    if (parent.shadowRisk != null && t.shadowRisk != null) parent.shadowRisk = Math.round((parent.shadowRisk + t.shadowRisk) * 100) / 100;
+    if (parent.add?.status === "filled" && t.add?.status === "filled") {
+      parent.add.shadowShares += t.add.shadowShares;
+      parent.add.liveShares += t.add.liveShares;
+    }
+    parent.notes.push(`${when} ET — Partial exit of ${t.shadowShares} sh on ${day(t.exitTime)} undone (dry run holds every pick)`);
+    touched.add(parent.id);
+    byId.delete(t.id);
+    removed.push(t.id);
+  }
+  for (const t of byId.values()) {
+    if (t.mode !== "dry" || (t.status !== "closed" && t.status !== "closing") || !t.entryPrice) continue;
+    const how = t.exitReason ? `${t.exitReason === "manual" ? "closed by hand" : `closed (${t.exitReason})`}` : "closed";
+    t.notes.push(`${when} ET — Reopened: it had been ${how} at ${t.exitPrice ?? "?"} on ${day(t.exitTime)}; dry run holds every pick`);
+    clearExit(t);
+    if (t.stop > 0) {
+      t.stop = 0;
+      t.stopHistory = [...t.stopHistory, { at: now, stop: 0 }];
+    }
+    touched.add(t.id);
+    reopened.push(t.ticker);
+  }
+  return { changed: [...touched].map((id) => byId.get(id)!).filter(Boolean), removed, reopened };
+}
