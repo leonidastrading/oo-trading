@@ -288,11 +288,12 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
     if (prevClose !== null) {
       series.createPriceLine({
         price: prevClose,
-        color: css("--accent", "#e0b73b"),
+        // Just the line: no title, no price on the axis; 30% fainter than the accent yellow.
+        color: "rgba(224, 183, 59, 0.7)",
         lineWidth: 1,
         lineStyle: LineStyle.Solid,
-        axisLabelVisible: true,
-        title: "prev close",
+        axisLabelVisible: false,
+        title: "",
       });
     }
     for (const price of bestLevels.filter((p) => p !== prevClose)) {
