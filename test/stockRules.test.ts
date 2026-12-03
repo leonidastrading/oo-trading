@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { cardToPrefill } from "../src/lib/stocks/scoutCard";
 import {
   adoptChecks,
+  removeDryStops,
   ideaPrefill,
   tradeCapPct,
   orderShares,
@@ -88,7 +89,7 @@ describe("stock idea form", () => {
     expect(parseIdea({ ...idea }).errors).toEqual([]);
     const r = parseIdea({ ticker: "", direction: "up", thesis: "", source: "x", shares: 100 });
     expect(r.idea).toBeNull();
-    expect(r.errors.join(" ")).toMatch(/Ticker[^]*Direction[^]*Entry type[^]*Stop[^]*Thesis[^]*Source[^]*Size[^]*What proves it wrong[^]*Stage[^]*Because of this data[^]*Catalyst is required/);
+    expect(r.errors.join(" ")).toMatch(/Ticker[^]*Direction[^]*Entry type[^]*Thesis[^]*Source[^]*Size[^]*What proves it wrong[^]*Stage[^]*Because of this data[^]*Catalyst is required/);
     expect(parseIdea({ ...idea, entryType: "limit" }).errors).toContain("Limit price is required for a limit entry");
     expect(parseIdea({ ...idea, target: "" }).idea?.target).toBeNull();
     // Stage 3 long needs the late-stage tick; a short at stage 3 doesn't.
@@ -411,5 +412,42 @@ describe("entry-form defaults (position size and stop distance)", () => {
   it("needs a position size on the idea, within range", () => {
     expect(parseIdea({ ...idea, positionPct: 0.05 }).errors.join(" ")).toMatch(/Position size/);
     expect(parseIdea({ ...idea, positionPct: 0.1 }).errors).toEqual([]);
+  });
+});
+
+describe("dry run without stops", () => {
+  const NOWX = Date.parse("2026-12-03T15:00:00Z");
+  const base = trade({});
+  it("takes an idea with no stop in dry run, sizes it by the position cap alone, and blocks it live", () => {
+    const noStop = parseIdea({ ...idea, stop: "" }).idea!;
+    expect(noStop.stop).toBe(0);
+    expect(parseIdea({ ...idea, stop: "abc" }).errors.join(" ")).toMatch(/Stop must be a price/);
+    const dry = preTradeChecks(ctx({ idea: noStop }));
+    expect(dry.find((c) => c.name === "Stop")).toMatchObject({ ok: true });
+    expect(failed(dry)).not.toContain("Stop side");
+    const live = preTradeChecks(ctx({ idea: noStop, settings: { ...DEFAULT_SETTINGS, dryRun: false } }));
+    expect(failed(live)).toContain("Stop");
+    // $100k, 5% cap, entry 200 → 25 shares, nothing at risk to a stop.
+    expect(shadowSize(100_000, { riskPct: 1, maxPositionPct: 5 }, 200, 0)).toMatchObject({ shares: 25, risk: 0, riskPct: 0 });
+  });
+  it("removes stops from open dry ideas and reopens dry ideas that were stopped out; live ones are left alone", () => {
+    const open = { ...base, id: "o", ticker: "OPEN", mode: "dry", status: "open", stop: 190 } as Trade;
+    const stopped = {
+      ...base, id: "s", ticker: "STOP", mode: "dry", status: "closed", stop: 190, initialStop: 190, exitReason: "stop", exitPrice: 190, exitTime: NOWX - 86_400_000,
+      pl: -10, shadowPl: -500, r: -1, postMortem: { thesisRight: "no" },
+    } as unknown as Trade;
+    const target = { ...stopped, id: "t", ticker: "TGT", exitReason: "target" } as Trade;
+    const live = { ...open, id: "l", ticker: "LIVE", mode: "live" } as Trade;
+    const r = removeDryStops([open, stopped, target, live], NOWX);
+    expect(r.unstopped).toEqual(["OPEN"]);
+    expect(r.reopened).toEqual(["STOP"]);
+    expect(r.changed.map((t) => t.id)).toEqual(["o", "s"]);
+    const re = r.changed[1];
+    expect(re).toMatchObject({ status: "open", stop: 0, initialStop: 190, exitPrice: null, exitReason: null, pl: null, shadowPl: null, r: null, postMortem: null });
+    expect(re.notes.at(-1)).toMatch(/Reopened: it had been stopped out at 190/);
+    expect(r.changed[0]).toMatchObject({ stop: 0, status: "open" });
+    // Closing a reopened idea later still scores R against the original stop.
+    const done = closeOut({ ...re, plannedRisk: 500 }, 210, NOWX, "manual", {});
+    expect(done.r).toBe(Number(((done.shadowPl ?? 0) / 500).toFixed(2)));
   });
 });

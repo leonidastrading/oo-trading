@@ -132,7 +132,8 @@ export function StockTradeChart({ trade, live, last, held }: { trade: ChartTrade
     line(entry, css("--spot", "#3987e5"), trade.entryPrice ? "entry" : trade.entryType === "stop" ? "entry stop" : "limit", trade.entryPrice ? LineStyle.Solid : LineStyle.Dashed);
     // Solid = a price that has traded (the filled entry). Dashed = an order still waiting: entry, stop, target.
     line(trade.stop, loss, "stop", LineStyle.Dashed);
-    if (trade.initialStop !== trade.stop) line(trade.initialStop, loss, "initial stop", LineStyle.Dotted);
+    // A trade whose stop was removed (dry run, no stops) still shows where it was, for reference.
+    if (trade.initialStop !== trade.stop) line(trade.initialStop, loss, trade.stop > 0 ? "initial stop" : "old stop (removed)", LineStyle.Dotted);
     line(trade.target, gain, "target", LineStyle.Dashed);
     if (held) {
       const c = css("--accent", "#e0b73b");

@@ -442,8 +442,11 @@ export function parseIdea(raw: Record<string, unknown>): { idea: IdeaInput | nul
   const limitPrice = num(raw.limitPrice);
   if (entryType === "limit" && !(limitPrice > 0)) errors.push("Limit price is required for a limit entry");
   if (entryType === "stop" && !(limitPrice > 0)) errors.push("Entry price is required for a stop entry");
-  const stop = num(raw.stop);
-  if (!(stop > 0)) errors.push("Stop price is required");
+  // A stop is optional: 0 means none (dry run holds the idea until it is closed by hand). Live orders
+  // still need one: preTradeChecks blocks a live idea without a stop.
+  const stopGiven = raw.stop !== undefined && raw.stop !== null && raw.stop !== "" && raw.stop !== 0;
+  const stop = stopGiven ? num(raw.stop) : 0;
+  if (stopGiven && !(stop > 0)) errors.push("Stop must be a price (or left empty)");
   const targetRaw = raw.target === null || raw.target === undefined || raw.target === "" ? null : num(raw.target);
   if (targetRaw !== null && !(targetRaw > 0)) errors.push("Target must be a price (or left empty)");
   const thesis = String(raw.thesis ?? "").trim();
@@ -592,6 +595,13 @@ export function preTradeChecks(c: CheckContext): Check[] {
   if (last !== null && last > 0) {
     // Reference price for the risk: the limit for a limit entry (that's where it fills), else the last price.
     const ref = idea.entryType !== "market" && idea.limitPrice ? idea.limitPrice : last;
+    if (!(idea.stop > 0)) {
+      add(
+        "Stop",
+        mode === "dry",
+        mode === "dry" ? "No stop: the idea is held until you close it" : "Live orders need a stop: a position without a working stop must never exist",
+      );
+    } else {
     const sideOk = idea.direction === "long" ? idea.stop < last && idea.stop < ref : idea.stop > last && idea.stop > ref;
     add(
       "Stop side",
@@ -606,6 +616,7 @@ export function preTradeChecks(c: CheckContext): Check[] {
     if (idea.entryType !== "market" && idea.limitPrice) {
       const lOk = idea.direction === "long" ? idea.limitPrice > idea.stop : idea.limitPrice < idea.stop;
       add("Limit vs stop", lOk, lOk ? "Entry price is on the right side of the stop" : "The entry price is past the stop");
+    }
     }
     if (idea.entryType === "stop" && idea.limitPrice) {
       const long = idea.direction === "long";
@@ -714,7 +725,7 @@ export function excessReturn(
   const stock = ((price - entry) / entry) * 100;
   const bench = ((benchNow - benchEntry) / benchEntry) * 100;
   const pct = t.direction === "long" ? stock - bench : bench - stock;
-  const stopPct = (Math.abs(entry - t.initialStop) / entry) * 100;
+  const stopPct = t.initialStop > 0 ? (Math.abs(entry - t.initialStop) / entry) * 100 : 0;
   return { pct: Math.round(pct * 100) / 100, r: stopPct > 0 ? Math.round((pct / stopPct) * 100) / 100 : null };
 }
 
@@ -742,7 +753,7 @@ function closeOutRaw(t: Trade, exitPrice: number, exitTime: number, reason: Exit
   const cost = legs.reduce((s, l) => s + l.price * l.live, 0);
   const shadowPl = legs.reduce((s, l) => s + (exitPrice - l.price) * dir * l.shadow, 0);
   const perShare = (exitPrice - entry) * dir;
-  const risk = Math.abs(entry - t.initialStop) || t.riskPerShare;
+  const risk = (t.initialStop > 0 ? Math.abs(entry - t.initialStop) : 0) || t.riskPerShare;
   // R on the total planned risk (full shadow size × initial stop distance); older trades: per share.
   const r = t.plannedRisk && t.plannedRisk > 0 ? shadowPl / t.plannedRisk : risk > 0 ? perShare / risk : null;
   return {
@@ -881,6 +892,12 @@ export interface ShadowSize {
  * the account. E.g. $1M, entry 50, stop 45 → $10,000 ÷ $5 = 2,000 shares ($100K, 10%).
  */
 export function shadowSize(accountValue: number | null, s: Pick<StockSettings, "riskPct" | "maxPositionPct">, entry: number, stop: number): ShadowSize {
+  if (accountValue && entry > 0 && !(stop > 0)) {
+    // No stop: sized by the position cap alone (nothing is at risk to a stop).
+    const shares = Math.max(0, Math.floor(((s.maxPositionPct / 100) * accountValue) / entry));
+    const position = round2(shares * entry);
+    return { shares, position, positionPct: Math.round((position / accountValue) * 10000) / 100, risk: 0, riskPct: 0, capped: false };
+  }
   const perShare = Math.abs(entry - stop);
   if (!accountValue || !(perShare > 0) || !(entry > 0)) return { shares: 0, position: 0, positionPct: 0, risk: 0, riskPct: 0, capped: false };
   const byRisk = Math.floor(((s.riskPct / 100) * accountValue) / perShare);
@@ -1206,4 +1223,54 @@ export function splitForPartial(t: Trade, pct: number, sliceId: string): { slice
   if (slice.add?.status !== "filled") slice.planAdd = false;
   const rest = scale(t, t.shadowShares - sShadow, t.shares - sShares, (t.add?.status === "filled" ? t.add.shadowShares : 0) - sAddShadow, (t.add?.status === "filled" ? t.add.liveShares : 0) - sAddLive, 1 - f);
   return { slice, rest };
+}
+
+// ---- No stops in dry run (Dec 2026) ----
+
+/** Has a working stop: a stop price above zero (0 = none). */
+export const hasStop = (t: Pick<Trade, "stop">) => t.stop > 0;
+
+/**
+ * Take the stops off the dry-run book: open and pending ideas lose their stop, and ideas that were stopped
+ * out are reopened as if the stop had never been there (exit fields and post-mortem cleared; the original
+ * stop stays as `initialStop`, so R is still measured against it). Live trades are not touched. Pure.
+ */
+export function removeDryStops(trades: Trade[], now: number): { changed: Trade[]; reopened: string[]; unstopped: string[] } {
+  const changed: Trade[] = [];
+  const reopened: string[] = [];
+  const unstopped: string[] = [];
+  const when = new Date(now).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  for (const t of trades) {
+    if (t.mode !== "dry") continue;
+    const notes = Array.isArray(t.notes) ? t.notes : [];
+    if (["open", "pending", "closing"].includes(t.status) && t.stop > 0) {
+      changed.push({ ...t, stop: 0, stopHistory: [...t.stopHistory, { at: now, stop: 0 }], notes: [...notes, `${when} ET — Stop ${t.stop} removed (dry run runs without stops)`] });
+      unstopped.push(t.ticker);
+    } else if (t.status === "closed" && t.exitReason === "stop" && !t.partialOf) {
+      const exitDay = t.exitTime ? new Date(t.exitTime).toLocaleDateString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric" }) : "?";
+      changed.push({
+        ...t,
+        status: "open",
+        stop: 0,
+        stopHistory: [...t.stopHistory, { at: now, stop: 0 }],
+        exitPrice: null,
+        exitTime: null,
+        exitReason: null,
+        pl: null,
+        plPct: null,
+        r: null,
+        shadowPl: null,
+        spyExit: null,
+        benchExit: null,
+        excess: null,
+        excessR: null,
+        benchExcess: null,
+        benchExcessR: null,
+        postMortem: null,
+        notes: [...notes, `${when} ET — Reopened: it had been stopped out at ${t.exitPrice} on ${exitDay}; dry run now runs without stops`],
+      });
+      reopened.push(t.ticker);
+    }
+  }
+  return { changed, reopened, unstopped };
 }

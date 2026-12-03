@@ -197,7 +197,7 @@ function IdeaForm({
   // Live chart for the loaded ticker, with the form's stop / target / limit drawn as lines.
   const chartTrade = useMemo<ChartTrade | null>(() => {
     if (!/^[A-Z][A-Z0-9.\-/]{0,9}$/.test(f.ticker)) return null;
-    const stop = Number(f.stop) > 0 ? Number(f.stop) : 0;
+    const stop = !dry && Number(f.stop) > 0 ? Number(f.stop) : 0;
     return {
       ticker: f.ticker,
       direction: f.direction === "short" ? "short" : "long",
@@ -207,7 +207,7 @@ function IdeaForm({
       entryType: f.entryType === "limit" ? "limit" : f.entryType === "stop" ? "stop" : "market",
       limitPrice: f.entryType !== "market" && Number(f.limitPrice) > 0 ? Number(f.limitPrice) : null,
     };
-  }, [f.ticker, f.direction, f.stop, f.target, f.entryType, f.limitPrice]);
+  }, [f.ticker, f.direction, f.stop, f.target, f.entryType, f.limitPrice, dry]);
   // What is already on in this ticker: an open or pending idea here, or shares at Schwab the tab doesn't manage.
   const mine = adopt ? null : (openTrades.find((t) => t.ticker === f.ticker) ?? null);
   const atSchwab = adopt || mine ? null : (unmanaged.find((h) => h.symbol === f.ticker) ?? null);
@@ -248,7 +248,9 @@ function IdeaForm({
       }
       if (!adopt && p.direction) next.direction = p.direction;
       let autoStop = false;
-      if (!next.stop) {
+      // Dry run has no stops: a card's stop is dropped and none is prefilled.
+      if (dry) next.stop = "";
+      else if (!next.stop) {
         // No stop on the card: suggest one 20% from the current price (editable).
         const q = await fetch(`/api/stocks/quote?symbol=${encodeURIComponent(p.ticker)}`, { cache: "no-store" })
           .then((x) => x.json() as Promise<{ quote?: StockQuote | null }>)
@@ -260,7 +262,7 @@ function IdeaForm({
         }
       }
       const i = empty.indexOf("stop");
-      if (autoStop && i >= 0) empty.splice(i, 1);
+      if ((autoStop || dry) && i >= 0) empty.splice(i, 1);
       setAutoStop(autoStop);
       setF(next);
       setRes(null);
@@ -311,7 +313,7 @@ function IdeaForm({
   const len = (v: string, n: number) => v.trim().length >= n;
   const missing = [
     !f.ticker && "Ticker",
-    !f.stop && "Stop",
+    !dry && !f.stop && "Stop",
     f.entryType !== "market" && !f.limitPrice && (f.entryType === "stop" ? "Entry price" : "Limit price"),
     !f.source && "Source",
     !len(f.thesis, 10) && "Thesis (10+ characters)",
@@ -328,7 +330,7 @@ function IdeaForm({
     cardId: card?.cardId ?? null,
     positionPct: adopt ? null : pos,
     limitPrice: f.entryType !== "market" ? Number(f.limitPrice) : null,
-    stop: Number(f.stop),
+    stop: dry ? 0 : Number(f.stop),
     target: f.target ? Number(f.target) : null,
     stage: f.stage === "" ? null : Number(f.stage),
     crowding: f.crowding || null,
@@ -406,14 +408,14 @@ function IdeaForm({
             <option value="short">Short</option>
           </select>
         </label>
-        <QuoteLine q={quote} stop={Number(f.stop)} target={Number(f.target)} limit={f.entryType !== "market" ? Number(f.limitPrice) : 0} long={f.direction === "long"} />
+        <QuoteLine q={quote} stop={dry ? 0 : Number(f.stop)} target={Number(f.target)} limit={f.entryType !== "market" ? Number(f.limitPrice) : 0} long={f.direction === "long"} />
         {chartTrade && (
           <div className="col-span-2 md:col-span-4">
             {mine && (
               <div className="mb-1 rounded-lg border border-warn/60 bg-warn/10 p-2 text-xs text-warn">
                 You already have {mine.status === "pending" ? "a pending entry" : "a position"} in {mine.ticker}: <b>{mine.direction}</b>{" "}
                 {(mine.mode === "dry" ? mine.shadowShares : mine.shares).toLocaleString("en-US")} sh
-                {mine.entryPrice ? ` @ ${mine.entryPrice}` : mine.limitPrice ? ` (${mine.entryType} ${mine.limitPrice}, not filled)` : ""} · stop {mine.stop}
+                {mine.entryPrice ? ` @ ${mine.entryPrice}` : mine.limitPrice ? ` (${mine.entryType} ${mine.limitPrice}, not filled)` : ""}{mine.stop > 0 ? ` · stop ${mine.stop}` : " · no stop"}
                 {mine.target ? ` · target ${mine.target}` : ""}
                 {mine.entryPrice && quote?.q?.last
                   ? ` · open P/L ${(((quote.q.last - mine.entryPrice) / mine.entryPrice) * 100 * (mine.direction === "long" ? 1 : -1)).toFixed(2)}%`
@@ -446,6 +448,12 @@ function IdeaForm({
             </label>
           </>
         )}
+        {dry ? (
+          <div className="text-xs text-ink-2">
+            Stop
+            <div className="mt-1 rounded-lg bg-surface-2 px-2.5 py-2 text-muted">None in dry run: held until you close it</div>
+          </div>
+        ) : (
         <label className="text-xs text-ink-2">
           Stop{autoStop && f.stop ? ` (default ${defaultStopPct}%)` : ""}
           <input
@@ -470,6 +478,7 @@ function IdeaForm({
             </button>
           )}
         </label>
+        )}
         <label className="text-xs text-ink-2">
           Target (optional)
           <input className={inputCls} inputMode="decimal" value={f.target} onChange={set("target")} />
@@ -552,7 +561,9 @@ function IdeaForm({
           <input type="range" className="mt-1 block w-full accent-[var(--accent)]" min={posMin} max={maxPositionPct} step={0.05} value={pos} onChange={(e) => setPosPct(Number(e.target.value))} />
           <span className="flex justify-between text-muted">
             <span>{posMin}%</span>
-            <span>The {"risk per trade"} limit still applies: a wide stop can make the size smaller than this.</span>
+            <span>
+              {dry ? "No stop in dry run: the position is this share of the account." : 'The "risk per trade" limit still applies: a wide stop can make the size smaller than this.'}
+            </span>
             <span>{maxPositionPct}% (max in Settings)</span>
           </span>
         </label>
@@ -744,7 +755,7 @@ function OpenTrade({ t, last, spy, bench, onDone }: { t: Trade; last: number | n
             {move.toFixed(2)}% since entry)
           </span>
         )}{" "}
-        · stop {t.stop} · target {t.target ?? "—"} · risk/sh {t.riskPerShare} · shadow{" "}
+        · {t.stop > 0 ? `stop ${t.stop}` : "no stop"} · target {t.target ?? "—"}{t.stop > 0 ? ` · risk/sh ${t.riskPerShare}` : ""} · shadow{" "}
         {t.shadowShares} sh
       </div>
       {entry !== null && (
@@ -794,10 +805,14 @@ function OpenTrade({ t, last, spy, bench, onDone }: { t: Trade; last: number | n
       </div>
       <StockTradeChart trade={t} last={last} />
       <div className="mt-2 flex flex-wrap items-center gap-2">
+        {t.mode === "live" && (
+          <>
         <input className={`${inputCls} w-24`} inputMode="decimal" placeholder="new stop" value={stop} onChange={(e) => setStop(e.target.value)} />
         <button className="rounded-lg border border-border px-2 py-1 text-xs" onClick={() => void act("stop", Number(stop))} disabled={!stop}>
           Tighten stop
         </button>
+          </>
+        )}
         <input className={`${inputCls} w-24`} inputMode="decimal" placeholder="new target" value={target} onChange={(e) => setTarget(e.target.value)} />
         <button className="rounded-lg border border-border px-2 py-1 text-xs" onClick={() => void act("target", Number(target))} disabled={!target}>
           Change target
@@ -901,14 +916,14 @@ function workingOrders(trades: Trade[], quotes: Record<string, number | null>): 
       const kind = t.entryType === "stop" ? "Entry stop" : t.entryType === "limit" ? "Entry limit" : "Entry market";
       out.push({ ...base, key: `${t.id}-e`, kind, side: open, shares: t.shares, price: t.entryType === "market" ? "market" : String(t.limitPrice), tif: t.entryType === "market" ? "Day" : "GTC", id: id(t.orderId), cancelTradeId: t.id });
       // The stop and target are attached to the entry and start working once it fills.
-      out.push({ ...base, key: `${t.id}-s`, kind: "Stop", side: close, shares: t.shares, price: String(t.stop), tif: "GTC", id: id(t.stopOrderId), note: "after entry fills" });
+      if (t.stop > 0) out.push({ ...base, key: `${t.id}-s`, kind: "Stop", side: close, shares: t.shares, price: String(t.stop), tif: "GTC", id: id(t.stopOrderId), note: "after entry fills" });
       if (t.target) out.push({ ...base, key: `${t.id}-t`, kind: "Target", side: close, shares: t.shares, price: String(t.target), tif: "GTC", id: id(t.targetOrderId), note: "after entry fills" });
     } else if (t.status === "open") {
-      out.push({ ...base, key: `${t.id}-s`, kind: "Stop", side: close, shares: t.shares, price: String(t.stop), tif: "GTC", id: id(t.stopOrderId) });
+      if (t.stop > 0) out.push({ ...base, key: `${t.id}-s`, kind: "Stop", side: close, shares: t.shares, price: String(t.stop), tif: "GTC", id: id(t.stopOrderId) });
       if (t.target) out.push({ ...base, key: `${t.id}-t`, kind: "Target", side: close, shares: t.shares, price: String(t.target), tif: "GTC", id: id(t.targetOrderId) });
       if (t.add?.status === "pending") out.push({ ...base, key: `${t.id}-a`, kind: "Add (market)", side: open, shares: t.add.liveShares, price: "market", tif: "Day", id: id(t.add.orderId) });
       if (t.add?.status === "filled") {
-        out.push({ ...base, key: `${t.id}-as`, kind: "Stop (add)", side: close, shares: t.add.liveShares, price: String(t.stop), tif: "GTC", id: id(t.add.stopOrderId) });
+        if (t.stop > 0) out.push({ ...base, key: `${t.id}-as`, kind: "Stop (add)", side: close, shares: t.add.liveShares, price: String(t.stop), tif: "GTC", id: id(t.add.stopOrderId) });
         if (t.target) out.push({ ...base, key: `${t.id}-at`, kind: "Target (add)", side: close, shares: t.add.liveShares, price: String(t.target), tif: "GTC", id: id(t.add.targetOrderId) });
       }
     } else if (t.status === "closing") {
@@ -971,7 +986,7 @@ function OpenPositions({ trades, quotes, accountValue, now, maxPositionPct, onDo
     });
   if (!rows.length) return null;
   const val = (x: (typeof rows)[number], k: Key): string | number | null =>
-    k === "ticker" ? x.t.ticker : k === "side" ? x.t.direction : k === "stop" ? x.t.stop : k === "target" ? (x.t.target ?? null) : x[k];
+    k === "ticker" ? x.t.ticker : k === "side" ? x.t.direction : k === "stop" ? (x.t.stop > 0 ? x.t.stop : null) : k === "target" ? (x.t.target ?? null) : x[k];
   const sorted = [...rows].sort((a, b) => {
     const [va, vb] = [val(a, sort.key), val(b, sort.key)];
     if (va === null || vb === null) return va === vb ? 0 : va === null ? 1 : -1; // blanks last
@@ -1052,7 +1067,7 @@ function OpenPositions({ trades, quotes, accountValue, now, maxPositionPct, onDo
                 <td className="num">{acct === null ? "—" : `${acct.toFixed(2)}%`}</td>
                 <td className={`num ${plClass(r ?? 0)}`}>{r === null ? "—" : `${r >= 0 ? "+" : ""}${r.toFixed(2)}R`}</td>
                 <td className="num">{days ?? "—"}</td>
-                <td className="num">{t.stop}</td>
+                <td className="num">{t.stop > 0 ? t.stop : "—"}</td>
                 <td className="num">{t.target ?? "—"}</td>
                 <td className="text-xs text-muted">{t.mode === "dry" ? "dry run (shadow size)" : t.status === "closing" ? "closing" : ""}</td>
               </tr>
@@ -1253,7 +1268,7 @@ function PostMortemForm({ t, onDone }: { t: Trade; onDone: () => void }) {
             {pmMove.toFixed(2)}%)
           </span>
         ) : null}{" "}
-        · stop {t.stop}
+        {t.stop > 0 ? ` · stop ${t.stop}` : ""}
         {t.target ? ` · target ${t.target}` : ""} · P/L{" "}
         <b className={plClass(pmPl)}>{money(pmPl, { sign: true, cents: true })}</b>
         {t.mode === "dry" ? " (shadow size)" : ""}

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { requireKv } from "@/lib/apiGuard";
 import { kv } from "@/lib/kv";
 import { liveTradingEnabled } from "@/lib/schwab/trading";
-import { accountValue, unmanagedStocks, type HeldStock, killSwitchOn, loadAlerts, loadLog, loadSettings, loadTrades, reconcile, stockQuotes, tradingAccount, type LogEntry } from "@/lib/stocks/engine";
+import { accountValue, migrateDryNoStops, unmanagedStocks, type HeldStock, killSwitchOn, loadAlerts, loadLog, loadSettings, loadTrades, reconcile, stockQuotes, tradingAccount, type LogEntry } from "@/lib/stocks/engine";
 import { cached } from "@/lib/cache";
 import { effectiveSettings, extendedSession, regularSession, shadowExposure, sizeUpStage, streakLockUntil, summarize, weekShadowPl, type StoredSettings, type Summary, type Trade } from "@/lib/stocks/rules";
 
@@ -37,6 +37,8 @@ export async function GET() {
   const missing = requireKv();
   if (missing) return missing;
   const errors: string[] = [];
+  // One-time switch of the dry-run book to no stops (runs once, backs the trades up first).
+  await migrateDryNoStops().catch((e: Error) => errors.push(`No-stops switch: ${e.message}`));
   // Light sync while the market is open (at most once a minute across all viewers); the cron does the rest.
   if (extendedSession() && (await kv().set("stocks:recon-throttle", 1, { px: 60_000, nx: true }))) {
     await reconcile().catch((e: Error) => errors.push(`Sync: ${e.message}`));

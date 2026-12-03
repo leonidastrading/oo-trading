@@ -27,6 +27,7 @@ import {
   shadowSize,
   starterShares,
   orderShares,
+  removeDryStops,
   splitForPartial,
   openPlSample,
   type EquitySample,
@@ -314,7 +315,7 @@ export async function submitIdea(raw: Record<string, unknown>, opts: { preview?:
       starterShadow: starterN,
       addShadow: full.shares - starterN,
       starterPosition: Math.round(starterN * entryRef * 100) / 100,
-      starterRisk: Math.round(starterN * Math.abs(entryRef - idea.stop) * 100) / 100,
+      starterRisk: idea.stop > 0 ? Math.round(starterN * Math.abs(entryRef - idea.stop) * 100) / 100 : 0,
     };
     if (opts.preview) return { ok: failed.length === 0, preview: true, sizing, errors: failed.map((c) => `${c.name}: ${c.detail}`), checks, mode, order: bracketOrder(idea, Math.max(liveN, 1), entrySession(idea.entryType, now).session) };
     if (failed.length) {
@@ -324,7 +325,7 @@ export async function submitIdea(raw: Record<string, unknown>, opts: { preview?:
 
     const last = quote!.last!;
     const ref = idea.entryType !== "market" ? idea.limitPrice! : last;
-    const risk = Math.abs(ref - idea.stop);
+    const risk = idea.stop > 0 ? Math.abs(ref - idea.stop) : 0;
     const size = shadowSize(acctValue, sized, ref, idea.stop);
     const session = entrySession(idea.entryType, now).session;
     const order = bracketOrder(idea, liveN, session);
@@ -571,6 +572,8 @@ export async function adoptPosition(raw: Record<string, unknown>, opts: { previe
     }
     const { idea, errors } = parseIdea({ ...raw, entryType: "market", limitPrice: null, planAdd: false });
     if (!idea) return { ok: false, errors, checks: [] as Check[] };
+    // Adopted shares are live: they always get a stop at Schwab.
+    if (!(idea.stop > 0)) return { ok: false, errors: ["Stop price is required: the server places it at Schwab for these shares"], checks: [] as Check[] };
     const now = clock();
     const acct = await tradingAccount();
     const [held, quotes, trades, kill, settings] = await Promise.all([
@@ -1069,7 +1072,8 @@ export async function reconcile(): Promise<{ checked: number; changes: string[] 
             continue;
           }
           if (t.status === "open" && last !== null && regularSession(now)) {
-            const stopHit = t.direction === "long" ? last <= t.stop : last >= t.stop;
+            // Dry run has no stops (stop 0): only a target, a time exit or a manual close ends a trade.
+            const stopHit = t.stop > 0 && (t.direction === "long" ? last <= t.stop : last >= t.stop);
             const tgtHit = !!t.target && (t.direction === "long" ? last >= t.target : last <= t.target);
             if (stopHit || tgtHit) {
               const done = closeOut(t, stopHit ? t.stop : t.target!, now, stopHit ? "stop" : "target", await marksAt(t, Date.now(), quotes));
@@ -1329,6 +1333,31 @@ export async function trimDryToCap(): Promise<{ ok: boolean; error?: string; tri
       trimmed.push(`${t.ticker} ${total} → ${want}${over}`);
     }
     return { ok: true, trimmed };
+  });
+}
+
+/**
+ * One-time switch of the dry-run book to "no stops" (see removeDryStops): the trades are backed up first, and
+ * a flag makes it run once. Returns what changed (empty when it already ran).
+ */
+export async function migrateDryNoStops(): Promise<{ reopened: string[]; unstopped: string[] } | null> {
+  const FLAG = "stocks:migration:dry-no-stops:v1";
+  if (await store().get(FLAG)) return null;
+  return withLock(async () => {
+    if (await store().get(FLAG)) return null;
+    const all = await store().hgetall<Trade>(KEYS.stockTrades);
+    await store().set("stocks:backup:before-dry-no-stops", JSON.stringify(all));
+    const now = Date.now();
+    const r = removeDryStops(Object.values(all), now);
+    for (const t of r.changed) await saveTrade(t);
+    await store().set(FLAG, String(now));
+    if (r.changed.length)
+      await log({
+        kind: "change",
+        mode: "dry",
+        text: `DRY RUN — stops removed: ${r.unstopped.length} open idea(s) lost their stop${r.reopened.length ? `; reopened ${r.reopened.length} stopped-out idea(s): ${r.reopened.join(", ")}` : ""}`,
+      });
+    return { reopened: r.reopened, unstopped: r.unstopped };
   });
 }
 
