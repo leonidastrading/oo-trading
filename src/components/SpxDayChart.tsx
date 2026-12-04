@@ -268,7 +268,8 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
     const bestLevels = [bestPrice, bestHigh].filter((p): p is number => p !== null);
     // Previous session's close (the last daily close before this session), drawn in yellow when switched on.
     const prevClose = showPrev ? ([...(daily?.bars ?? [])].reverse().find((b) => b.time < dayStart)?.close ?? null) : null;
-    if (prevClose !== null && !isDaily) bestLevels.push(prevClose);
+    // Kept on screen like the best-close lines, but it isn't one: it gets no P/L tag.
+    const scaleLevels = prevClose !== null && !isDaily ? [...bestLevels, prevClose] : bestLevels;
     if (!isDaily) {
       series.applyOptions({
         autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
@@ -278,8 +279,8 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
           return {
             ...r,
             priceRange: {
-              minValue: Math.min(r.priceRange.minValue - span * 0.16, ...bestLevels),
-              maxValue: Math.max(r.priceRange.maxValue + span * 0.16, ...bestLevels),
+              minValue: Math.min(r.priceRange.minValue - span * 0.16, ...scaleLevels),
+              maxValue: Math.max(r.priceRange.maxValue + span * 0.16, ...scaleLevels),
             },
           };
         },
@@ -292,11 +293,12 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
         color: "rgba(224, 183, 59, 0.7)",
         lineWidth: 1,
         lineStyle: LineStyle.Solid,
-        axisLabelVisible: false,
+        // Its price on the axis, nothing else.
+        axisLabelVisible: true,
         title: "",
       });
     }
-    for (const price of bestLevels.filter((p) => p !== prevClose)) {
+    for (const price of bestLevels) {
       series.createPriceLine({
         price,
         color: css("--gain", "#3fb59d"),
