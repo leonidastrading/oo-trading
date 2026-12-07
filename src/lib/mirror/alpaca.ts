@@ -25,22 +25,22 @@ async function alpacaGet<T>(c: MirrorConfig, path: string): Promise<T> {
 }
 
 /** Her TQQQ / SQQQ positions (signed; missing = 0), plus each one's current price from Alpaca. */
-export async function herPositions(c: MirrorConfig): Promise<{ positions: Positions; prices: Record<string, number> }> {
+export async function herPositions(c: MirrorConfig, symbols: string[]): Promise<{ positions: Positions; prices: Record<string, number> }> {
   const rows = await alpacaGet<{ symbol?: string; qty?: string; side?: string; current_price?: string }[]>(c, "/v2/positions");
   const prices: Record<string, number> = {};
   for (const r of rows) {
     const p = Number(r.current_price);
     if (r.symbol && Number.isFinite(p)) prices[r.symbol.toUpperCase()] = p;
   }
-  return { positions: parseAlpacaPositions(rows), prices };
+  return { positions: parseAlpacaPositions(rows, symbols), prices };
 }
 
-/** Her TQQQ / SQQQ fills after `after` (ISO time), oldest first, up to 100. */
-export async function herFills(c: MirrorConfig, after: string | null): Promise<AlpacaFill[]> {
+/** Her fills in the authorized symbols after `after` (ISO time), oldest first, up to 100. */
+export async function herFills(c: MirrorConfig, after: string | null, symbols: string[]): Promise<AlpacaFill[]> {
   const q = new URLSearchParams({ direction: "asc", page_size: "100" });
   if (after) q.set("after", after);
   const rows = await alpacaGet<AlpacaFill[]>(c, `/v2/account/activities/FILL?${q}`);
-  return rows.filter((f) => f.symbol === "TQQQ" || f.symbol === "SQQQ");
+  return rows.filter((f) => symbols.includes(f.symbol));
 }
 
 /** Her account today: equity now and at the last close (Alpaca's last_equity). */
@@ -75,7 +75,7 @@ async function mockAlpaca(path: string): Promise<unknown> {
       .filter(Boolean)
       .map((p) => {
         const [symbol, qty] = p.split(":");
-        return { symbol, qty, side: Number(qty) < 0 ? "short" : "long", current_price: symbol === "TQQQ" ? "80" : "20" };
+        return { symbol, qty, side: Number(qty) < 0 ? "short" : "long", current_price: symbol === "TQQQ" ? "80" : symbol === "SQQQ" ? "20" : "100" };
       });
   }
   if (path.startsWith("/v2/account/portfolio/history")) {

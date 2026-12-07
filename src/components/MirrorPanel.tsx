@@ -2,14 +2,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { MirrorView } from "@/lib/mirror/engine";
-import { LEG_KEYS, legSymbol, type LegKey } from "@/lib/mirror/logic";
+import { legSymbol, type Universe } from "@/lib/mirror/logic";
 import { MirrorPnlCard } from "./MirrorPnlCard";
 import { formatDateTimeET } from "@/lib/time";
 import { usePref } from "./usePref";
 
 const MODE_LABEL: Record<string, string> = { dry_run: "Dry run", approve: "Approve each", auto: "Auto" };
-const legHelp = (k: LegKey, dir: "invert" | "copy") => `her ${k.endsWith("+") ? "long" : "short"} ${k.slice(0, 4)} → my ${legSymbol(k, dir)}`;
-const inputCls = "w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-sm text-ink";
+const inputCls = "rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-sm text-ink";
 const qty = (v: number | undefined | null) => (v === undefined || v === null ? "—" : v > 0 ? `long ${v}` : v < 0 ? `short ${-v}` : "0");
 
 async function act(body: Record<string, unknown>) {
@@ -25,6 +24,9 @@ export function MirrorPanel() {
   const [busy, setBusy] = useState(false);
   const [legDraft, setLegDraft] = useState<Record<string, string> | null>(null);
   const [sizeDraft, setSizeDraft] = useState<{ mode: "one" | "shares" | "multiplier" | "env"; shares: string; multiplier: string } | null>(null);
+  const [newTicker, setNewTicker] = useState("");
+  const [cutoffDraft, setCutoffDraft] = useState<string | null>(null);
+  const [flattenEverything, setFlattenEverything] = useState(false);
   const [collapsed, setCollapsed] = usePref<boolean>("stocks.collapsed.mirror", false, (x) => typeof x === "boolean");
   const load = useCallback(
     () =>
@@ -53,8 +55,8 @@ export function MirrorPanel() {
   };
   const setDirection = async (direction: "invert" | "copy" | "paused") => {
     if (!v) return;
-    if (direction === "copy" && !confirm("Copy her trades: her long TQQQ → I buy TQQQ, her short TQQQ → I buy SQQQ (and the same with SQQQ). Switch to Copy?")) return;
-    if (direction === "invert" && v.direction !== "invert" && !confirm("Invert her trades: her long TQQQ → I buy SQQQ, her short TQQQ → I buy TQQQ. Switch to Invert?")) return;
+    if (direction === "copy" && !confirm("Copy her trades: her long X → I buy X; her short X → I buy X's pair (e.g. SQQQ for TQQQ). Switch to Copy?")) return;
+    if (direction === "invert" && v.direction !== "invert" && !confirm("Invert her trades: her long X → I buy X's pair (e.g. SQQQ for TQQQ); her short X → I buy X. Single tickers can't be inverted. Switch to Invert?")) return;
     setBusy(true);
     setMsg(null);
     let r = (await act({ action: "direction", direction })) as { ok: boolean; error?: string; legsOpen?: boolean };
@@ -79,6 +81,14 @@ export function MirrorPanel() {
             : { mode: "multiplier", multiplier: Number(sizeDraft.multiplier) };
     void run({ action: "sizing", sizing }, "Size saved").then(() => setSizeDraft(null));
   };
+  const flatten = () => {
+    if (!v) return;
+    const what = flattenEverything ? `EVERY share you hold of ${v.symbols.join(", ")}` : `the shares the mirror bought in ${v.symbols.join(", ")}`;
+    const real = v.mode !== "dry_run";
+    if (!confirm(`FLATTEN${real ? "" : " (dry run: simulated)"}\n\n1. Pause the mirror (nothing new is watched or placed)\n2. Cancel the mirror's open orders\n3. Sell ${what}${real ? " in your Schwab account now" : ""}\n\nOnly authorized tickers are touched. Continue?`)) return;
+    void run({ action: "flatten", all: flattenEverything }, "Flattened and paused (see the log)");
+  };
+  const saveTickers = (list: string[], done: string) => void run({ action: "tickers", tickers: list }, done);
   const setMode = (mode: string) => {
     if (mode === "auto" && !confirm("Auto places REAL orders in your Schwab account as soon as she trades. Switch to Auto?")) return;
     if (mode === "approve" && !confirm("Approve mode queues REAL orders for you to approve. Switch to Approve?")) return;
@@ -88,7 +98,7 @@ export function MirrorPanel() {
     <section className="card space-y-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-bold text-accent">
-          Mirror her trades (TQQQ / SQQQ)
+          Mirror her trades{v ? ` (${v.tickers.join(", ")})` : ""}
           <button type="button" onClick={() => setCollapsed(!collapsed)} className="ml-2 rounded-md border border-border px-2 py-0.5 align-middle text-xs font-normal text-ink-2">
             {collapsed ? "▸ Show" : "▾ Hide"}
           </button>
@@ -135,6 +145,87 @@ export function MirrorPanel() {
                   );
                 })}
               </div>
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-loss/50 p-2">
+                <button disabled={busy} onClick={flatten} className="rounded-lg bg-loss px-3 py-1.5 text-sm font-bold text-page">
+                  ⛔ Flatten &amp; pause
+                </button>
+                <label className="flex items-center gap-1 text-xs text-ink-2">
+                  <input type="checkbox" checked={flattenEverything} onChange={(e) => setFlattenEverything(e.target.checked)} />
+                  also sell my own shares of these tickers (not just the mirror&apos;s)
+                </label>
+                <span className="text-xs text-muted">Kill switch: pauses, cancels the mirror&apos;s open orders, then sells. Only authorized tickers.</span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-ink-2">Tickers:</span>
+                {v.tickers.map((t) => (
+                  <span key={t} className="flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-sm">
+                    {t}
+                    {!t.includes("/") && <span className="text-xs text-muted">(copy only)</span>}
+                    <button
+                      disabled={busy || v.tickers.length < 2}
+                      title={v.tickers.length < 2 ? "Keep at least one (use Pause to stop)" : `Remove ${t}`}
+                      className="text-muted hover:text-loss"
+                      onClick={() => confirm(`Stop watching ${t}?`) && saveTickers(v.tickers.filter((x) => x !== t), `Removed ${t}`)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                <input
+                  className={`${inputCls} w-36`}
+                  placeholder="SOXL/SOXS or AAPL"
+                  value={newTicker}
+                  onChange={(e) => setNewTicker(e.target.value.toUpperCase())}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newTicker.trim()) {
+                      saveTickers([...v.tickers, newTicker.trim()], `Added ${newTicker.trim()}`);
+                      setNewTicker("");
+                    }
+                  }}
+                />
+                <button
+                  disabled={busy || !newTicker.trim()}
+                  className="rounded-lg border border-border px-2 py-1 text-xs"
+                  onClick={() => {
+                    saveTickers([...v.tickers, newTicker.trim()], `Added ${newTicker.trim()}`);
+                    setNewTicker("");
+                  }}
+                >
+                  Add
+                </button>
+                <span className="text-xs text-muted">a pair (A/B) can be copied or inverted; a single ticker can only be copied (her longs)</span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-ink-2">Daily cutoff (ET):</span>
+                {cutoffDraft !== null ? (
+                  <>
+                    <input type="time" className={`${inputCls} w-32`} value={cutoffDraft} onChange={(e) => setCutoffDraft(e.target.value)} />
+                    <button disabled={busy || !cutoffDraft} className="rounded-lg bg-accent px-2 py-1 text-xs font-semibold text-page" onClick={() => void run({ action: "cutoff", cutoff: cutoffDraft }, "Cutoff saved").then(() => setCutoffDraft(null))}>
+                      Save
+                    </button>
+                    <button className="rounded-lg border border-border px-2 py-1 text-xs" onClick={() => setCutoffDraft(null)}>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <b className="text-sm">{v.cutoff ? new Date(`2000-01-01T${v.cutoff}:00`).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : "none"}</b>
+                    {v.cutoffActive && <span className="text-xs text-warn">passed today: positions closed, nothing new until tomorrow</span>}
+                    <button className="text-xs text-accent underline" onClick={() => setCutoffDraft(v.cutoff ?? "15:45")}>
+                      {v.cutoff ? "Change" : "Set"}
+                    </button>
+                    {v.cutoff && (
+                      <button disabled={busy} className="text-xs text-muted underline" onClick={() => void run({ action: "cutoff", cutoff: null }, "Cutoff removed")}>
+                        Remove
+                      </button>
+                    )}
+                    <span className="text-xs text-muted">at this time each day: close the mirror&apos;s positions and open nothing new until the next day</span>
+                  </>
+                )}
+              </div>
+
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-ink-2">My size:</span>
                 {sizeDraft ? (
@@ -253,64 +344,77 @@ export function MirrorPanel() {
                 </div>
               )}
 
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="rounded-lg bg-surface-2 p-2 text-sm">
-                  <div className="text-xs uppercase tracking-wide text-muted">Her account (Alpaca paper)</div>
-                  {v.herError && <div className="text-xs text-loss">{v.herError}</div>}
-                  <div>TQQQ: {qty((v.herLive ?? v.her)?.TQQQ)}</div>
-                  <div>SQQQ: {qty((v.herLive ?? v.her)?.SQQQ)}</div>
-                </div>
-                <div className="rounded-lg bg-surface-2 p-2 text-sm">
-                  <div className="text-xs uppercase tracking-wide text-muted">My Schwab</div>
-                  {v.mineError && <div className="text-xs text-loss">{v.mineError}</div>}
-                  {(["TQQQ", "SQQQ"] as const).map((s) => {
-                    const h = v.mine?.find((m) => m.symbol === s);
-                    return (
-                      <div key={s}>
-                        {s}: {v.mine ? (h ? `${h.qty} sh @ ${h.avgPrice}` : "0") : "—"}
-                      </div>
-                    );
-                  })}
-                </div>
-                <div className="rounded-lg bg-surface-2 p-2 text-sm">
-                  <div className="text-xs uppercase tracking-wide text-muted">Mirror legs (shares it opened)</div>
-                  {LEG_KEYS.map((k) => (
-                    <div key={k} className="flex items-center justify-between gap-2">
-                      <span title={legHelp(k, v.direction)}>
-                        {k} <span className="text-xs text-muted">({legSymbol(k, v.direction)})</span>
-                      </span>
+              {(() => {
+                const u: Universe = { entries: v.tickers, symbols: v.symbols, opposite: v.opposite };
+                const her = v.herLive ?? v.her;
+                const legCell = (k: string) => {
+                  const sym = legSymbol(k, v.direction, u);
+                  return (
+                    <td className="py-1 pr-2 text-right">
                       {legDraft ? (
-                        <input className={`${inputCls} w-20`} inputMode="numeric" value={legDraft[k] ?? ""} onChange={(e) => setLegDraft({ ...legDraft, [k]: e.target.value })} />
+                        <input className={`${inputCls} ml-auto w-16`} inputMode="numeric" value={legDraft[k] ?? ""} onChange={(e) => setLegDraft({ ...legDraft, [k]: e.target.value })} />
                       ) : (
-                        <b>{v.legs[k]}</b>
+                        <b>{v.legs[k] ?? 0}</b>
+                      )}{" "}
+                      <span className="text-xs text-muted">{sym ?? "—"}</span>
+                    </td>
+                  );
+                };
+                return (
+                  <div className="overflow-x-auto rounded-lg bg-surface-2 p-2">
+                    {v.herError && <div className="text-xs text-loss">Her account: {v.herError}</div>}
+                    {v.mineError && <div className="text-xs text-loss">My Schwab: {v.mineError}</div>}
+                    <table className="w-full text-sm">
+                      <thead className="text-left text-xs text-muted">
+                        <tr>
+                          <th className="py-1 pr-2 font-normal">Ticker</th>
+                          <th className="py-1 pr-2 font-normal">Her (Alpaca paper)</th>
+                          <th className="py-1 pr-2 font-normal">My Schwab</th>
+                          <th className="py-1 pr-2 text-right font-normal" title="shares the mirror bought for her long">Mirror: her long →</th>
+                          <th className="py-1 pr-2 text-right font-normal" title="shares the mirror bought for her short">Mirror: her short →</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {v.symbols.map((sym) => {
+                          const h = v.mine?.find((m) => m.symbol === sym);
+                          return (
+                            <tr key={sym} className="border-t border-border/50">
+                              <td className="py-1 pr-2 font-semibold">{sym}</td>
+                              <td className="py-1 pr-2">{qty(her?.[sym])}</td>
+                              <td className="py-1 pr-2">{v.mine ? (h ? `${h.qty} sh @ ${h.avgPrice}` : "0") : "—"}</td>
+                              {legCell(`${sym}+`)}
+                              {legCell(`${sym}-`)}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    <div className="mt-1 flex gap-2">
+                      {legDraft ? (
+                        <>
+                          <button
+                            disabled={busy}
+                            className="rounded-lg bg-accent px-2 py-1 text-xs font-semibold text-page"
+                            onClick={() => {
+                              const legs = Object.fromEntries(Object.keys(v.legs).map((k) => [k, Number(legDraft[k] ?? 0)]));
+                              void run({ action: "legs", legs }, "Leg shares saved").then(() => setLegDraft(null));
+                            }}
+                          >
+                            Save
+                          </button>
+                          <button className="rounded-lg border border-border px-2 py-1 text-xs" onClick={() => setLegDraft(null)}>
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button className="text-xs text-accent underline" onClick={() => setLegDraft(Object.fromEntries(Object.keys(v.legs).map((k) => [k, String(v.legs[k])])))}>
+                          Correct the mirror counts
+                        </button>
                       )}
                     </div>
-                  ))}
-                  <div className="mt-1 flex gap-2">
-                    {legDraft ? (
-                      <>
-                        <button
-                          disabled={busy}
-                          className="rounded-lg bg-accent px-2 py-1 text-xs font-semibold text-page"
-                          onClick={() => {
-                            const legs = Object.fromEntries(LEG_KEYS.map((k) => [k, Number(legDraft[k])]));
-                            void run({ action: "legs", legs }, "Leg shares saved").then(() => setLegDraft(null));
-                          }}
-                        >
-                          Save
-                        </button>
-                        <button className="rounded-lg border border-border px-2 py-1 text-xs" onClick={() => setLegDraft(null)}>
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <button className="text-xs text-accent underline" onClick={() => setLegDraft(Object.fromEntries(LEG_KEYS.map((k) => [k, String(v.legs[k])])))}>
-                        Correct the counts
-                      </button>
-                    )}
                   </div>
-                </div>
-              </div>
+                );
+              })()}
 
               <MirrorPnlCard />
 
@@ -326,8 +430,8 @@ export function MirrorPanel() {
                 </ul>
               </details>
               <p className="text-xs text-muted">
-                {v.direction === "invert" ? "Invert: her long TQQQ → I buy SQQQ; her short TQQQ → I buy TQQQ" : "Copy: her long TQQQ → I buy TQQQ; her short TQQQ → I buy SQQQ"} (and the same with SQQQ). When she reduces, the mirror sells the same fraction of the
-                shares it bought for that leg, never more than Schwab says I hold, and never my other TQQQ/SQQQ shares. Runs within seconds of her fill when the Railway listener is up; the every-minute check is the backup.
+                {v.direction === "invert" ? "Invert: her long TQQQ → I buy SQQQ; her short TQQQ → I buy TQQQ" : "Copy: her long TQQQ → I buy TQQQ; her short TQQQ → I buy SQQQ"} (pairs work the same way). When she reduces, the mirror sells the same fraction of the
+                shares it bought for that leg, never more than Schwab says I hold, and never my other shares. Runs within seconds of her fill when the Railway listener is up; the every-minute check is the backup.
               </p>
             </>
           )}

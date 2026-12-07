@@ -11,12 +11,17 @@ import { herAccount, herFills, herHistory, herPositions } from "./alpaca";
 import { MirrorConfigError, mirrorConfig, MIRROR_MODES, type MirrorConfig, type MirrorMode } from "./config";
 import {
   DEFAULT_EXT_LIMIT_PCT,
+  DEFAULT_TICKERS,
   diffPositions,
   emptyLegs,
-  LEG_KEYS,
+  legHer,
+  legKeys,
+  legSymbol,
   marketSession,
-  MIRROR_SYMBOLS,
   mirrorOrder,
+  parseHHMM,
+  parseUniverse,
+  pastCutoff,
   fillDiff,
   herSymbolsPnl,
   pnlSince,
@@ -25,10 +30,10 @@ import {
   type Direction,
   type Intent,
   type Legs,
-  type MirrorSymbol,
   type MirrorTrade,
   type Positions,
   type SizingConfig,
+  type Universe,
 } from "./logic";
 
 const K = {
@@ -54,9 +59,9 @@ export interface MirrorState {
   cursor: string | null;
   seenFills: string[];
   /** Her latest fill price per symbol (for "match" sizing). */
-  lastFillPrice: Partial<Record<MirrorSymbol, number>>;
+  lastFillPrice: Record<string, number>;
   /** When her latest fill per symbol happened (ms), for the delay. */
-  lastFillAt: Partial<Record<MirrorSymbol, number>>;
+  lastFillAt: Record<string, number>;
   /** Mode chosen on the dashboard; wins over MIRROR_MODE. */
   mode: MirrorMode | null;
   lastPollAt: number | null;
@@ -71,6 +76,12 @@ export interface MirrorState {
   extLimitPct: number | null;
   /** Size chosen on the dashboard; wins over MIRROR_SIZING. */
   sizing: SizingChoice | null;
+  /** Authorized tickers ("TQQQ/SQQQ" pairs or "AAPL" singles); null = the default TQQQ/SQQQ pair. */
+  tickers: string[] | null;
+  /** Daily cutoff "HH:MM" (ET, 24h): close the mirror's positions and open nothing new until tomorrow. */
+  cutoff: string | null;
+  /** The ET date the cutoff last flattened, so it runs once a day. */
+  cutoffDoneOn: string | null;
 }
 
 export type SizingChoice = { mode: "shares"; shares: number } | { mode: "multiplier"; multiplier: number };
@@ -91,7 +102,7 @@ export interface LogLine {
 }
 
 const store = () => kv();
-const fresh = (): MirrorState => ({ her: null, legs: emptyLegs(), cursor: null, seenFills: [], lastFillPrice: {}, lastFillAt: {}, mode: null, lastPollAt: null, lastStatus: null, schwabError: null, direction: "invert", paused: false, sizing: null, extLimitPct: null });
+const fresh = (): MirrorState => ({ her: null, legs: emptyLegs(), cursor: null, seenFills: [], lastFillPrice: {}, lastFillAt: {}, mode: null, lastPollAt: null, lastStatus: null, schwabError: null, direction: "invert", paused: false, sizing: null, extLimitPct: null, tickers: null, cutoff: null, cutoffDoneOn: null });
 
 async function loadState(): Promise<MirrorState> {
   const s = await store().get<MirrorState | string>(K.state);
@@ -139,6 +150,26 @@ const sessionNow = () => (process.env.MIRROR_ALPACA_MOCK === "1" && process.env.
 
 const isAuthError = (e: unknown) => /reconnect|refresh token|invalid_grant|unauthorized|401|login/i.test((e as Error)?.message ?? "");
 const modeOf = (s: MirrorState, c: MirrorConfig): MirrorMode => s.mode ?? c.envMode;
+const universeOf = (s: MirrorState): Universe => {
+  try {
+    return parseUniverse(s.tickers ?? DEFAULT_TICKERS);
+  } catch {
+    return parseUniverse(DEFAULT_TICKERS);
+  }
+};
+/** Symbols the mirror still holds shares of (from its legs), with the legs behind each. */
+function heldBySymbol(s: MirrorState, u: Universe): Map<string, { shares: number; legs: string[] }> {
+  const m = new Map<string, { shares: number; legs: string[] }>();
+  for (const [leg, n] of Object.entries(s.legs)) {
+    if (!(n > 0)) continue;
+    const sym = legSymbol(leg, s.direction, u) ?? legHer(leg);
+    const e = m.get(sym) ?? { shares: 0, legs: [] };
+    e.shares += n;
+    e.legs.push(leg);
+    m.set(sym, e);
+  }
+  return m;
+}
 const today = () => etParts(Date.now()).date;
 
 async function ordersToday(): Promise<number> {
@@ -148,7 +179,7 @@ async function countOrder() {
   await store().incr(K.orders(today()), 3 * 86_400);
 }
 
-async function myHeld(acct: TradingAccount, symbol: MirrorSymbol): Promise<number> {
+async function myHeld(acct: TradingAccount, symbol: string): Promise<number> {
   const held = await heldStocks(acct, true);
   return held.find((h) => h.symbol === symbol)?.qty ?? 0;
 }
@@ -180,11 +211,12 @@ function etBounds(now = Date.now()) {
   return { date: p.date, dayStart, monday };
 }
 
-async function marks(): Promise<{ last: Partial<Record<MirrorSymbol, number>>; prev: Partial<Record<MirrorSymbol, number | null>> }> {
-  const q = await stockQuotes([...MIRROR_SYMBOLS]);
-  const last: Partial<Record<MirrorSymbol, number>> = {};
-  const prev: Partial<Record<MirrorSymbol, number | null>> = {};
-  for (const sym of MIRROR_SYMBOLS) {
+async function marks(symbols: string[]): Promise<{ last: Record<string, number>; prev: Record<string, number | null> }> {
+  const syms = [...new Set(symbols)];
+  const q = syms.length ? await stockQuotes(syms) : {};
+  const last: Record<string, number> = {};
+  const prev: Record<string, number | null> = {};
+  for (const sym of syms) {
     const v = q[sym]?.last;
     if (v) last[sym] = v;
     prev[sym] = q[sym]?.prevClose ?? null;
@@ -207,9 +239,10 @@ async function samplePnl(): Promise<void> {
   if (marketSession(sessionNow()) === "closed") return;
   const trades = await loadTrades();
   const { date, dayStart } = etBounds();
-  const open = MIRROR_SYMBOLS.some((sym) => trades.filter((t) => t.symbol === sym).reduce((n, t) => n + (t.side === "BUY" ? t.shares : -t.shares), 0) !== 0);
+  const traded = [...new Set(trades.map((t) => t.symbol))];
+  const open = traded.some((sym) => trades.filter((t) => t.symbol === sym).reduce((n, t) => n + (t.side === "BUY" ? t.shares : -t.shares), 0) !== 0);
   if (!open && !trades.some((t) => t.at >= dayStart)) return;
-  const { last, prev } = await marks();
+  const { last, prev } = await marks(traded);
   const point: CurvePoint = {
     t: Date.now(),
     dry: pnlSince(trades.filter((t) => t.dry), dayStart, last, prev),
@@ -227,30 +260,32 @@ interface Ctx {
   s: MirrorState;
   log: Logger;
   mode: MirrorMode;
+  /** Flatten / cutoff: not held back by the daily order cap. */
+  force?: boolean;
 }
 
 /**
  * Carry out one intent in the given mode. dry_run: log it with a real quote and update the legs as if filled.
  * approve: queue it (sized again with a fresh quote when approved). auto: place it now.
  */
-async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: MirrorMode, herFillAt: number | null = null): Promise<void> {
+async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: MirrorMode, herFillAt: number | null = null): Promise<boolean> {
   const { c, s, log } = ctx;
   const label = `${intent.side} ${intent.symbol} (leg ${intent.leg}; ${intent.why})`;
   const session = marketSession(sessionNow());
   if (session === "closed") {
     log.add(`Market closed: skipped ${label}`, "warn");
-    return;
+    return false;
   }
   if (mode === "approve") {
     const pending = await loadPending();
     pending.push({ id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, intent, herPrice, herFillAt, createdAt: Date.now(), expiresAt: Date.now() + PENDING_TTL_MS });
     await savePending(pending);
     log.add(`Waiting for approval (5 min): ${label}${intent.shares ? `, ${intent.shares} sh` : ""}`, "trade");
-    return;
+    return false;
   }
-  if ((await ordersToday()) >= c.maxOrdersPerDay) {
+  if (!ctx.force && (await ordersToday()) >= c.maxOrdersPerDay) {
     log.add(`Daily order limit (${c.maxOrdersPerDay}) reached: skipped ${label}`, "warn");
-    return;
+    return false;
   }
   let acct: TradingAccount;
   let bid = 0;
@@ -270,14 +305,14 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     const msg = (e as Error).message;
     s.schwabError = isAuthError(e) ? "Schwab login expired: reconnect on the Settings page" : msg;
     log.add(`${isAuthError(e) ? "Schwab login expired, reconnect in Settings" : `Schwab error: ${msg}`}. Skipped ${label}`, "error");
-    return;
+    return false;
   }
   let shares: number;
   if (intent.side === "BUY") {
     const z = sizeBuy(ctx.sizing, ask, intent.herShares, herPrice, held);
     if (z.shares === 0) {
       log.add(`Skipped ${label}: ${z.why}`, "warn");
-      return;
+      return false;
     }
     shares = z.shares;
     if (z.why) log.add(`${intent.symbol} size ${z.why}`);
@@ -287,7 +322,7 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     shares = mode === "dry_run" ? (intent.shares ?? 0) : Math.min(intent.shares ?? 0, Math.max(held, 0));
     if (shares <= 0) {
       log.add(`Skipped ${label}: Schwab shows ${held} ${intent.symbol} held`, "warn");
-      return;
+      return false;
     }
   }
   const order = mirrorOrder(intent.side, intent.symbol, shares, session, bid, ask, s.extLimitPct ?? DEFAULT_EXT_LIMIT_PCT);
@@ -304,14 +339,72 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
       const msg = (e as Error).message;
       if (isAuthError(e)) s.schwabError = "Schwab login expired: reconnect on the Settings page";
       log.add(`Order refused (${intent.side} ${shares} ${intent.symbol}): ${isAuthError(e) ? "Schwab login expired, reconnect in Settings" : msg}`, "error");
-      return;
+      return false;
     }
   }
   await countOrder();
   const price = session === "regular" ? (intent.side === "BUY" ? ask : bid) : Number(order.price);
   await recordTrade({ at: Date.now(), side: intent.side, symbol: intent.symbol, shares, price, dry: mode === "dry_run", leg: intent.leg, why: intent.why, orderId, herSymbol: intent.herSymbol, herShares: intent.herShares, herPrice, herFillAt, herNow });
-  s.legs[intent.leg] = Math.max(0, (s.legs[intent.leg] ?? 0) + (intent.side === "BUY" ? shares : -shares));
+  if (/[+-]$/.test(intent.leg)) s.legs[intent.leg] = Math.max(0, (s.legs[intent.leg] ?? 0) + (intent.side === "BUY" ? shares : -shares));
+  return true;
 }
+
+const OPEN_STATUSES = new Set(["WORKING", "PENDING_ACTIVATION", "QUEUED", "ACCEPTED", "AWAITING_PARENT_ORDER", "AWAITING_CONDITION", "AWAITING_MANUAL_REVIEW", "NEW", "PENDING_REPLACE"]);
+
+/** Cancel the mirror's own orders (last 2 days) that are still open, for these symbols. Never touches others. */
+async function cancelMirrorOrders(acct: TradingAccount, symbols: string[], log: Logger): Promise<void> {
+  const since = Date.now() - 2 * 86_400_000;
+  const ids = (await loadTrades()).filter((t) => !t.dry && t.orderId && t.at >= since && symbols.includes(t.symbol)).map((t) => t.orderId!);
+  for (const id of [...new Set(ids)]) {
+    try {
+      const o = (await schwabOrder<{ status?: string }>("GET", `/trader/v1/accounts/${acct.hash}/orders/${id}`)).data;
+      if (o?.status && OPEN_STATUSES.has(o.status)) {
+        await schwabOrder("DELETE", `/trader/v1/accounts/${acct.hash}/orders/${id}`);
+        log.add(`Cancelled open mirror order ${id} (${o.status})`, "warn");
+      }
+    } catch (e) {
+      log.add(`Couldn't check or cancel order ${id}: ${(e as Error).message}`, "error");
+    }
+  }
+}
+
+/**
+ * Sell what the mirror holds in the authorized tickers (or, with all, every long share of them in Schwab), after
+ * cancelling the mirror's open orders. Only authorized tickers are ever touched. Not held back by the daily cap.
+ */
+async function flattenCore(c: MirrorConfig, s: MirrorState, log: Logger, mode: MirrorMode, all: boolean, why: string): Promise<{ sold: number; failed: number }> {
+  const u = universeOf(s);
+  const real = mode !== "dry_run";
+  const byMirror = heldBySymbol(s, u);
+  const targets = new Map<string, number>(); // symbol -> shares to sell
+  for (const [sym, e] of byMirror) if (u.symbols.includes(sym)) targets.set(sym, e.shares);
+  for (const [sym] of byMirror) if (!u.symbols.includes(sym)) log.add(`${sym} isn't an authorized ticker any more: not touched`, "warn");
+  if (real) {
+    try {
+      const acct = await tradingAccount();
+      await cancelMirrorOrders(acct, u.symbols, log);
+      if (all) for (const h of await heldStocks(acct, true)) if (u.symbols.includes(h.symbol) && h.qty > 0) targets.set(h.symbol, Math.max(targets.get(h.symbol) ?? 0, h.qty));
+    } catch (e) {
+      log.add(`Flatten: Schwab error ${(e as Error).message}`, "error");
+    }
+  }
+  if (!targets.size) {
+    log.add(`${why}: nothing to sell`, "warn");
+    return { sold: 0, failed: 0 };
+  }
+  let sold = 0;
+  let failed = 0;
+  for (const [sym, shares] of targets) {
+    const intent: Intent = { leg: `${sym}*flatten`, side: "SELL", symbol: sym, shares, herShares: 0, herSymbol: sym, why };
+    const ok = await execute({ c, sizing: sizingOf(s, c), s, log, mode, force: true }, intent, null, mode);
+    if (ok) {
+      sold++;
+      for (const leg of byMirror.get(sym)?.legs ?? []) s.legs[leg] = 0;
+    } else failed++;
+  }
+  return { sold, failed };
+}
+
 
 /** One poll: read her account, diff it, act on the changes. Called by the cron every minute. */
 export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ ok: boolean; busy?: boolean; paused?: boolean; error?: string; intents?: number }> {
@@ -352,27 +445,39 @@ export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ 
       for (const p of pending.filter((x) => x.expiresAt <= Date.now())) log.add(`Approval expired: ${p.intent.side} ${p.intent.symbol} (leg ${p.intent.leg})`, "warn");
       if (live.length !== pending.length) await savePending(live);
 
-      const { positions, prices } = await herPositions(c);
-      const fills = await herFills(c, s.cursor);
+      const u = universeOf(s);
+      const { positions, prices } = await herPositions(c, u.symbols);
+      const fills = await herFills(c, s.cursor, u.symbols);
       const seen = new Set(s.seenFills);
       for (const f of fills) {
         if (seen.has(f.id)) continue;
         seen.add(f.id);
         const px = Number(f.price);
-        if (Number.isFinite(px)) s.lastFillPrice[f.symbol as MirrorSymbol] = px;
+        if (Number.isFinite(px)) s.lastFillPrice[f.symbol] = px;
         const at = Date.parse(f.transaction_time);
-        if (Number.isFinite(at)) s.lastFillAt[f.symbol as MirrorSymbol] = at;
+        if (Number.isFinite(at)) s.lastFillAt[f.symbol] = at;
         log.add(`Her fill: ${f.side.toUpperCase()} ${f.qty} ${f.symbol} @ ${f.price}`);
         if (!s.cursor || f.transaction_time > s.cursor) s.cursor = f.transaction_time;
       }
       s.seenFills = [...seen].slice(-300);
 
-      const d = diffPositions(s.her, positions, s.legs, s.direction);
+      const d = diffPositions(s.her, positions, s.legs, s.direction, u);
       if (d.baselined.length) log.add(`Baseline recorded (no trade): ${d.baselined.map((x) => `${x} ${positions[x] ?? 0}`).join(", ")}`);
       for (const n of d.notes) log.add(n);
       if (d.intents.length && source === "stream") log.add("Triggered at once by her fill (Railway listener)");
+      // Daily cutoff: once past it, close the mirror's positions (once a day) and open nothing new until tomorrow.
+      let intents = d.intents;
+      if (pastCutoff(sessionNow(), s.cutoff)) {
+        if (s.cutoffDoneOn !== today() && marketSession(sessionNow()) !== "closed") {
+          s.cutoffDoneOn = today();
+          const f = await flattenCore(c, s, log, mode === "dry_run" ? "dry_run" : "auto", false, `Daily cutoff ${s.cutoff} ET: closing the mirror's positions`);
+          log.add(`Daily cutoff ${s.cutoff} ET: ${f.sold} symbol(s) closed${f.failed ? `, ${f.failed} failed (check Schwab)` : ""}; no new positions until tomorrow`, f.failed ? "error" : "warn");
+        }
+        for (const i of intents.filter((x) => x.side === "BUY")) log.add(`After the ${s.cutoff} ET cutoff: not opening ${i.symbol} (${i.why})`, "warn");
+        intents = intents.filter((x) => x.side !== "BUY");
+      }
       const ctx: Ctx = { c, sizing: sizingOf(s, c), s, log, mode };
-      for (const i of d.intents) {
+      for (const i of intents) {
         // Her latest fill counts as the trigger only if it is recent (her position can also change without one).
         const fillAt = s.lastFillAt[i.herSymbol] ?? null;
         const recent = fillAt !== null && Date.now() - fillAt < 15 * 60_000;
@@ -380,6 +485,7 @@ export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ 
         await execute(ctx, i, fillPx ?? prices[i.herSymbol] ?? null, mode, recent ? fillAt : null);
       }
       s.her = { ...positions };
+      for (const k of Object.keys(s.her)) if (!u.symbols.includes(k)) delete s.her[k];
       status(`Running: ${s.direction} her trades (${mode.replace("_", " ")})`, "info");
       await samplePnl().catch((e) => log.add(`P/L sample skipped: ${(e as Error).message}`, "warn"));
       return { ok: true, intents: d.intents.length };
@@ -396,10 +502,98 @@ export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ 
 
 // ---- Dashboard actions ----
 
-/** Paused on the dashboard, or switched off with MIRROR_ENABLED=false. */
-export async function mirrorPaused(): Promise<boolean> {
-  if ((process.env.MIRROR_ENABLED ?? "").trim().toLowerCase() === "false") return true;
-  return (await loadState()).paused;
+/** For the Railway listener: paused (dashboard or MIRROR_ENABLED=false) and the authorized tickers. */
+export async function mirrorStatus(): Promise<{ paused: boolean; symbols: string[] }> {
+  const s = await loadState();
+  const off = (process.env.MIRROR_ENABLED ?? "").trim().toLowerCase() === "false";
+  return { paused: off || s.paused, symbols: universeOf(s).symbols };
+}
+
+/**
+ * Kill switch: pause first (nothing new is watched or placed, the listener disconnects, approvals are dropped),
+ * then cancel the mirror's open orders and sell its shares in the authorized tickers, or every long share of
+ * them with `all`. In dry run it is simulated like any other mirror trade.
+ */
+export async function flattenAll(all: boolean): Promise<{ ok: boolean; error?: string; sold?: number; failed?: number }> {
+  const r = await withMirrorLock(async () => {
+    const log = new Logger();
+    const s = await loadState();
+    try {
+      const c = mirrorConfig();
+      s.paused = true;
+      s.lastStatus = null;
+      await savePending([]);
+      await saveState(s);
+      log.add(`FLATTEN by you: paused, then selling ${all ? "every share of the authorized tickers" : "the mirror's shares"} (${universeOf(s).entries.join(", ")})`, "warn");
+      const mode = modeOf(s, c) === "dry_run" ? "dry_run" : "auto";
+      if (marketSession(sessionNow()) === "closed") {
+        log.add("Market closed: nothing could be sold now. The mirror stays paused; flatten again when the market opens (7:00 am ET pre-market).", "error");
+        return { ok: false, error: "Market closed: paused, but nothing sold. Flatten again from 7:00 am ET." };
+      }
+      const f = await flattenCore(c, s, log, mode, all, "Flatten");
+      log.add(`Flatten done: ${f.sold} symbol(s) sold${f.failed ? `, ${f.failed} failed: check Schwab now` : ""}. Still paused.`, f.failed ? "error" : "warn");
+      return { ok: f.failed === 0, sold: f.sold, failed: f.failed, error: f.failed ? `${f.failed} sell(s) failed: check Schwab` : undefined };
+    } catch (e) {
+      log.add(`Flatten failed: ${(e as Error).message}`, "error");
+      return { ok: false, error: (e as Error).message };
+    } finally {
+      await saveState(s);
+      await log.flush();
+    }
+  });
+  return "busy" in r ? { ok: false, error: "Busy with a poll: try again in a few seconds" } : r;
+}
+
+/** Edit the authorized tickers. A ticker the mirror still holds shares for can't be removed or re-paired. */
+export async function setTickers(raw: unknown): Promise<{ ok: boolean; error?: string }> {
+  if (!Array.isArray(raw)) return { ok: false, error: "Send a list of tickers" };
+  let next: Universe;
+  try {
+    next = parseUniverse(raw.map(String));
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+  if (!next.symbols.length) return { ok: false, error: "Keep at least one ticker (use Pause to stop everything)" };
+  const r = await withMirrorLock(async () => {
+    const s = await loadState();
+    const old = universeOf(s);
+    for (const [leg, n] of Object.entries(s.legs)) {
+      if (!(n > 0)) continue;
+      const before = legSymbol(leg, s.direction, old);
+      const after = next.symbols.includes(legHer(leg)) ? legSymbol(leg, s.direction, next) : null;
+      if (before !== after) return { ok: false, error: `The mirror still holds ${n} ${before ?? legHer(leg)} for ${leg}: flatten it or correct the count to 0 first` };
+    }
+    s.tickers = next.entries;
+    if (s.her) for (const k of Object.keys(s.her)) if (!next.symbols.includes(k)) delete s.her[k];
+    s.lastFillPrice = Object.fromEntries(Object.entries(s.lastFillPrice).filter(([k]) => next.symbols.includes(k)));
+    await saveState(s);
+    const log = new Logger();
+    const added = next.symbols.filter((x) => !old.symbols.includes(x));
+    const removed = old.symbols.filter((x) => !next.symbols.includes(x));
+    log.add(`Tickers: ${next.entries.join(", ")}${added.length ? ` (added ${added.join(", ")}: her current position is the baseline)` : ""}${removed.length ? ` (removed ${removed.join(", ")})` : ""}`, "warn");
+    await log.flush();
+    return { ok: true };
+  });
+  return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
+}
+
+/** Daily cutoff "HH:MM" (ET, 24h) or null for none. */
+export async function setCutoff(raw: unknown): Promise<{ ok: boolean; error?: string }> {
+  const v = raw === null || raw === "" ? null : String(raw).trim();
+  if (v !== null && parseHHMM(v) === null) return { ok: false, error: "Use a time like 15:45" };
+  const norm = v === null ? null : `${String(Math.floor(parseHHMM(v)! / 60)).padStart(2, "0")}:${String(parseHHMM(v)! % 60).padStart(2, "0")}`;
+  const r = await withMirrorLock(async () => {
+    const s = await loadState();
+    s.cutoff = norm;
+    // A new cutoff later today runs today even if an earlier one already did.
+    if (norm && !pastCutoff(sessionNow(), norm)) s.cutoffDoneOn = null;
+    await saveState(s);
+    const log = new Logger();
+    log.add(norm ? `Daily cutoff set: ${norm} ET (close the mirror's positions, open nothing new until the next day)` : "Daily cutoff removed", "warn");
+    await log.flush();
+    return { ok: true };
+  });
+  return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
 }
 
 export async function approvePending(id: string): Promise<{ ok: boolean; error?: string }> {
@@ -476,7 +670,7 @@ export async function setDirection(next: string, resetLegs: boolean): Promise<{ 
       }
     } else {
       const dir = next as Direction;
-      const open = LEG_KEYS.filter((k) => s.legs[k] > 0);
+      const open = Object.keys(s.legs).filter((k) => s.legs[k] > 0);
       if (dir !== s.direction && open.length) {
         if (!resetLegs) return { ok: false, legsOpen: true, error: `The mirror still manages ${open.map((k) => `${s.legs[k]} sh (${k})`).join(", ")} from ${s.direction}` };
         log.add(`Leg counts reset on the switch to ${dir}: ${open.map((k) => `${k} ${s.legs[k]}`).join(", ")} stay in Schwab, no longer managed`, "warn");
@@ -542,8 +736,9 @@ export async function setSizing(raw: { mode?: string; shares?: unknown; multipli
 }
 
 export async function setLegShares(raw: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
-  const next: Partial<Legs> = {};
-  for (const k of LEG_KEYS) {
+  const next: Legs = {};
+  const keys = legKeys(universeOf(await loadState()));
+  for (const k of keys) {
     if (raw[k] === undefined) continue;
     const v = Number(raw[k]);
     if (!Number.isInteger(v) || v < 0 || v > 1_000_000) return { ok: false, error: `${k} must be a whole number ≥ 0` };
@@ -555,7 +750,7 @@ export async function setLegShares(raw: Record<string, unknown>): Promise<{ ok: 
     s.legs = { ...s.legs, ...next };
     await saveState(s);
     const log = new Logger();
-    log.add(`Leg shares corrected: ${LEG_KEYS.filter((k) => before[k] !== s.legs[k]).map((k) => `${k} ${before[k]} → ${s.legs[k]}`).join(", ") || "no change"}`, "warn");
+    log.add(`Leg shares corrected: ${keys.filter((k) => before[k] !== s.legs[k]).map((k) => `${k} ${before[k]} → ${s.legs[k]}`).join(", ") || "no change"}`, "warn");
     await log.flush();
     return { ok: true };
   });
@@ -574,6 +769,11 @@ export interface MirrorView {
   sizing: string;
   sizingChoice: SizingChoice | null;
   extLimitPct: number;
+  tickers: string[];
+  symbols: string[];
+  opposite: Record<string, string>;
+  cutoff: string | null;
+  cutoffActive: boolean;
   caps: string;
   her: Positions | null;
   herLive: Positions | null;
@@ -600,11 +800,12 @@ export async function mirrorView(): Promise<MirrorView> {
   } catch (e) {
     configError = e instanceof MirrorConfigError ? e.message : String(e);
   }
+  const u = universeOf(s);
   let herLive: Positions | null = null;
   let herError: string | null = null;
   if (c) {
     try {
-      if (!s.paused) herLive = (await herPositions(c)).positions;
+      if (!s.paused) herLive = (await herPositions(c, u.symbols)).positions;
     } catch (e) {
       herError = (e as Error).message;
     }
@@ -613,7 +814,7 @@ export async function mirrorView(): Promise<MirrorView> {
   let mineError: string | null = null;
   try {
     const acct = await tradingAccount();
-    mine = (await heldStocks(acct)).filter((h) => (MIRROR_SYMBOLS as readonly string[]).includes(h.symbol)).map((h) => ({ symbol: h.symbol, qty: h.qty, avgPrice: h.avgPrice }));
+    mine = (await heldStocks(acct)).filter((h) => u.symbols.includes(h.symbol)).map((h) => ({ symbol: h.symbol, qty: h.qty, avgPrice: h.avgPrice }));
   } catch (e) {
     mineError = isAuthError(e) ? "Schwab login expired: reconnect on the Settings page" : (e as Error).message;
   }
@@ -634,11 +835,16 @@ export async function mirrorView(): Promise<MirrorView> {
     sizing: !z ? "—" : sizingLabel(z),
     sizingChoice: s.sizing,
     extLimitPct: s.extLimitPct ?? DEFAULT_EXT_LIMIT_PCT,
-    caps: !z || !c ? "—" : `max $${z.maxOrderDollars}/order · $${z.maxPositionDollars} per ETF · ${c.maxOrdersPerDay} orders/day`,
+    tickers: u.entries,
+    symbols: u.symbols,
+    opposite: u.opposite,
+    cutoff: s.cutoff,
+    cutoffActive: pastCutoff(sessionNow(), s.cutoff),
+    caps: !z || !c ? "—" : `max $${z.maxOrderDollars}/order · $${z.maxPositionDollars} per ticker · ${c.maxOrdersPerDay} orders/day`,
     her: s.her,
     herLive,
     herError,
-    legs: s.legs,
+    legs: Object.fromEntries(legKeys(u).map((k) => [k, s.legs[k] ?? 0])),
     pending: (await loadPending()).filter((p) => p.expiresAt > Date.now()),
     mine,
     mineError: mineError ?? s.schwabError,
@@ -676,10 +882,11 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
   const kind: PnlKind = (c ? modeOf(s, c) : (s.mode ?? "dry_run")) === "dry_run" ? "dry" : "live";
   const { date, dayStart, monday } = etBounds();
   const trades = (await loadTrades()).filter((t) => t.dry === (kind === "dry"));
+  const u = universeOf(s);
   const mine: MirrorPnl["mine"] = { today: null, week: null, trades: trades.filter((t) => t.at >= dayStart).map((t) => ({ ...t, diff: fillDiff(t) })), curve: [], error: null };
   let mk: Awaited<ReturnType<typeof marks>> | null = null;
   try {
-    mk = await marks();
+    mk = await marks([...u.symbols, ...trades.map((t) => t.symbol)]);
     const { last, prev } = mk;
     mine.today = pnlSince(trades, dayStart, last, prev);
     const daily = await store().hgetall<number | string>(K.daily(kind));
@@ -697,8 +904,8 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
         herAccount(c),
         herHistory(c, "1D", "1Min"),
         herHistory(c, "1M", "1D"),
-        herFills(c, new Date(dayStart).toISOString()),
-        herPositions(c),
+        herFills(c, new Date(dayStart).toISOString(), u.symbols),
+        herPositions(c, u.symbols),
       ]);
       her.today = Math.round((acct.equity - acct.lastEquity) * 100) / 100;
       let base: number | null = null;
@@ -725,9 +932,9 @@ export async function setMockPositions(v: string): Promise<{ ok: boolean; error?
   const before = parse(await store().get<string>("mirror:mock:positions"));
   const after = parse(v);
   const fills = ((await store().get<unknown[]>("mirror:mock:fills")) ?? []) as unknown[];
-  for (const sym of MIRROR_SYMBOLS) {
+  for (const sym of [...new Set([...Object.keys(before), ...Object.keys(after)])]) {
     const dq = (after[sym] ?? 0) - (before[sym] ?? 0);
-    if (dq) fills.push({ id: `m${Date.now()}${sym}`, transaction_time: new Date(Date.now() - 2000).toISOString(), symbol: sym, side: dq > 0 ? "buy" : "sell", qty: String(Math.abs(dq)), price: sym === "TQQQ" ? "79.95" : "20.05" });
+    if (dq) fills.push({ id: `m${Date.now()}${sym}`, transaction_time: new Date(Date.now() - 2000).toISOString(), symbol: sym, side: dq > 0 ? "buy" : "sell", qty: String(Math.abs(dq)), price: sym === "TQQQ" ? "79.95" : sym === "SQQQ" ? "20.05" : "99.95" });
   }
   await store().set("mirror:mock:fills", fills.slice(-50));
   await store().set("mirror:mock:positions", v);

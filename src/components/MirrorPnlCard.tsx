@@ -126,7 +126,7 @@ export function MirrorPnlCard() {
                         <span className="text-muted">{t.herFillAt ? timeET(t.herFillAt) : "—"}</span> {t.why} @ {t.herPrice}
                       </>
                     ) : (
-                      <span className="text-muted">not known</span>
+                      <span className="text-muted">{t.leg.includes("*") ? t.why : "not known"}</span>
                     )}
                   </td>
                   <td className="py-1 pr-2">

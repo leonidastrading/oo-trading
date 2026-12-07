@@ -1,5 +1,5 @@
-// Inverse mirror listener (runs on Railway, always on). It holds Alpaca's trade_updates stream open for her
-// paper account and, the moment a TQQQ or SQQQ fill arrives, calls the dashboard's mirror poll, which reads
+// Mirror listener (runs on Railway, always on). It holds Alpaca's trade_updates stream open for her
+// paper account and, the moment a fill in an authorized ticker arrives, calls the dashboard's mirror poll, which reads
 // her positions, diffs them and sends my Schwab order. The once-a-minute Vercel cron stays as a backup.
 //
 // Env: ALPACA_KEY_ID, ALPACA_SECRET_KEY, CRON_SECRET (required);
@@ -22,7 +22,8 @@ if (missing.length) {
 
 const ts = () => new Date().toISOString();
 const log = (...a) => console.log(ts(), ...a);
-const SYMBOLS = new Set(["TQQQ", "SQQQ"]);
+// Authorized tickers: refreshed from the dashboard every minute (TQQQ/SQQQ until the first answer).
+let SYMBOLS = new Set(["TQQQ", "SQQQ"]);
 
 // ---- Trigger the mirror: one call at a time; a fill that lands mid-call queues exactly one more. ----
 let inFlight = false;
@@ -116,6 +117,11 @@ async function checkPaused() {
     const res = await fetch(`${POLL}?status=1`, { headers: { Authorization: `Bearer ${CRON}` }, signal: AbortSignal.timeout(15_000) });
     const body = await res.json();
     if (!res.ok || typeof body.paused !== "boolean") return; // unknown: keep things as they are
+    if (Array.isArray(body.symbols) && body.symbols.length) {
+      const next = new Set(body.symbols);
+      if ([...next].join() !== [...SYMBOLS].join()) log(`tickers: ${[...next].join(", ")}`);
+      SYMBOLS = next;
+    }
     if (body.paused && !paused) {
       paused = true;
       log("mirror paused: disconnecting from Alpaca");
