@@ -48,12 +48,26 @@ export async function herPositions(c: MirrorConfig, symbols: string[]): Promise<
   return { positions: parseAlpacaPositions(rows, symbols), prices, detail };
 }
 
-/** Her fills in the authorized symbols after `after` (ISO time), oldest first, up to 100. */
-export async function herFills(c: MirrorConfig, after: string | null, symbols: string[]): Promise<AlpacaFill[]> {
-  const q = new URLSearchParams({ direction: "asc", page_size: "100" });
-  if (after) q.set("after", after);
-  const rows = await alpacaGet<AlpacaFill[]>(c, `/v2/account/activities/FILL?${q}`);
-  return rows.filter((f) => symbols.includes(f.symbol));
+/**
+ * Her fills in the authorized symbols after `after` (ISO time), oldest first. Alpaca returns at most 100 per page
+ * (partial fills each count), so this follows the pages: up to `maxPages` × 100 fills.
+ */
+export async function herFills(c: MirrorConfig, after: string | null, symbols: string[], maxPages = 30): Promise<AlpacaFill[]> {
+  const all: AlpacaFill[] = [];
+  let token: string | null = null;
+  for (let page = 0; page < maxPages; page++) {
+    const q = new URLSearchParams({ direction: "asc", page_size: "100" });
+    if (after) q.set("after", after);
+    if (token) q.set("page_token", token);
+    const rows = await alpacaGet<AlpacaFill[]>(c, `/v2/account/activities/FILL?${q}`);
+    all.push(...rows);
+    if (rows.length < 100) break;
+    const next = rows[rows.length - 1]?.id ?? null;
+    if (!next || next === token) break;
+    token = next;
+  }
+  const seen = new Set<string>();
+  return all.filter((f) => symbols.includes(f.symbol) && !seen.has(f.id) && (seen.add(f.id), true));
 }
 
 /** Her account today: equity now and at the last close (Alpaca's last_equity). */
