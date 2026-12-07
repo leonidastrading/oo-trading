@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_TICKERS,
   parseUniverse,
+  strandedLegs,
   parseHHMM,
   pastCutoff,
   diffPositions,
@@ -265,5 +266,29 @@ describe("one add per order of hers", () => {
     expect(sizeBuy(c, 20, 100, null, 0, { adds: 0 }).shares).toBe(0);
     expect(sizeBuy(c, 20, 100, null, 0, { adds: 2 }).shares).toBe(4);
     expect(sizeBuy({ ...c, mode: "multiplier", multiplier: 0.5 }, 20, 1, null, 0, { multShares: 3 }).shares).toBe(3);
+  });
+});
+
+describe("strandedLegs", () => {
+  const U2 = parseUniverse(DEFAULT_TICKERS);
+  it("closes a leg left holding shares after she went flat", () => {
+    const r = strandedLegs({ TQQQ: 0, SQQQ: 0 }, { "TQQQ+": 1, "TQQQ-": 0, "SQQQ+": 0, "SQQQ-": 0 }, "invert", U2);
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ leg: "TQQQ+", side: "SELL", open: false, symbol: "SQQQ", shares: 1 });
+  });
+  it("leaves legs alone while she still holds that side", () => {
+    expect(strandedLegs({ TQQQ: 500, SQQQ: 0 }, { "TQQQ+": 2 }, "invert", U2)).toEqual([]);
+  });
+  it("closes the long leg when she flipped short", () => {
+    const r = strandedLegs({ TQQQ: -100, SQQQ: 0 }, { "TQQQ+": 3 }, "invert", U2);
+    expect(r.map((i) => [i.leg, i.shares])).toEqual([["TQQQ+", 3]]);
+  });
+  it("ignores tickers her account didn't report", () => {
+    expect(strandedLegs({}, { "TQQQ+": 1 }, "invert", U2)).toEqual([]);
+  });
+  it("covers a short for a single ticker", () => {
+    const u = parseUniverse(["AAPL"]);
+    const r = strandedLegs({ AAPL: 0 }, { "AAPL+": 2 }, "invert", u);
+    expect(r[0]).toMatchObject({ side: "BUY_TO_COVER", short: true, symbol: "AAPL", shares: 2 });
   });
 });

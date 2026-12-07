@@ -38,6 +38,7 @@ import {
   addsFor,
   type HerFill,
   type OrderTrack,
+  strandedLegs,
 } from "./logic";
 
 const K = {
@@ -291,8 +292,9 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     log.add(`Waiting for approval (5 min): ${label}${intent.shares ? `, ${intent.shares} sh` : ""}`, "trade");
     return false;
   }
-  if (!ctx.force && (await ordersToday()) >= c.maxOrdersPerDay) {
-    log.add(`Daily order limit (${c.maxOrdersPerDay}) reached: skipped ${label}`, "warn");
+  // The daily limit only stops new positions: a close always goes through, so a position is never left stranded.
+  if (!ctx.force && intent.open && (await ordersToday()) >= c.maxOrdersPerDay) {
+    log.add(`Daily order limit (${c.maxOrdersPerDay}) reached: not opening ${label} (closes still go through)`, "warn");
     return false;
   }
   let acct: TradingAccount;
@@ -345,7 +347,11 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     const have = intent.short ? Math.max(-held, 0) : Math.max(held, 0);
     shares = mode === "dry_run" ? (intent.shares ?? 0) : Math.min(intent.shares ?? 0, have);
     if (shares <= 0) {
-      log.add(`Skipped ${label}: Schwab shows ${held} ${intent.symbol}`, "warn");
+      // The shares the leg counts aren't in Schwab any more (sold by hand, or never filled): stop counting them.
+      if (/[+-]$/.test(intent.leg) && (s.legs[intent.leg] ?? 0) > 0) {
+        s.legs[intent.leg] = 0;
+        log.add(`Skipped ${label}: Schwab shows ${held} ${intent.symbol}, so leg ${intent.leg} is set to 0`, "warn");
+      } else log.add(`Skipped ${label}: Schwab shows ${held} ${intent.symbol}`, "warn");
       return false;
     }
   }
@@ -536,6 +542,14 @@ export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ 
         const recent = fillAt !== null && Date.now() - fillAt < 15 * 60_000;
         const fillPx = s.lastFillPrice[i.herSymbol];
         await execute(ctx, i, fillPx ?? prices[i.herSymbol] ?? null, mode, recent ? fillAt : null);
+      }
+      // Catch up on any leg still holding shares while her side is flat (a close skipped earlier).
+      if (marketSession(sessionNow()) !== "closed") {
+        const queued = mode === "approve" ? new Set((await loadPending()).map((p) => p.intent.leg)) : new Set<string>();
+        for (const i of strandedLegs(positions, s.legs, s.direction, u)) {
+          if (queued.has(i.leg)) continue;
+          await execute(ctx, i, prices[i.herSymbol] ?? null, mode, null);
+        }
       }
       s.her = { ...positions };
       for (const k of Object.keys(s.her)) if (!u.symbols.includes(k)) delete s.her[k];
@@ -957,7 +971,7 @@ export async function mirrorView(): Promise<MirrorView> {
     opposite: u.opposite,
     cutoff: s.cutoff,
     cutoffActive: pastCutoff(sessionNow(), s.cutoff),
-    caps: !z || !c ? "—" : `max $${z.maxOrderDollars}/order · $${z.maxPositionDollars} per ticker · ${c.maxOrdersPerDay} orders/day`,
+    caps: !z || !c ? "—" : `max $${z.maxOrderDollars}/order · $${z.maxPositionDollars} per ticker · ${c.maxOrdersPerDay} opening orders/day (closes always allowed)`,
     her: s.her,
     herDetail,
     herLive,

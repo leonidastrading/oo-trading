@@ -147,6 +147,27 @@ export function diffPositions(prev: Positions | null, now: Positions, legs: Legs
   return { intents: [...sells, ...buys], baselined, notes };
 }
 
+/**
+ * Legs still holding shares although her side of that ticker is now flat (a close that was skipped earlier: order
+ * limit, Schwab error, market closed). Each comes back as a close of everything the leg holds, so the mirror
+ * catches up on a later poll instead of leaving the position open.
+ */
+export function strandedLegs(now: Positions, legs: Legs, direction: Direction, u: Universe): Intent[] {
+  const out: Intent[] = [];
+  for (const s of u.symbols) {
+    if (!(s in now)) continue;
+    const n = now[s] ?? 0;
+    for (const dir of ["+", "-"] as const) {
+      const leg = `${s}${dir}`;
+      const held = legs[leg] ?? 0;
+      if (!(held > 0) || (dir === "+" ? n > 0 : n < 0)) continue;
+      const { symbol, short } = legTarget(leg, direction, u);
+      out.push({ leg, side: short ? "BUY_TO_COVER" : "SELL", open: false, short, symbol, shares: held, herShares: 0, herSymbol: s, why: `her ${dir === "+" ? "long" : "short"} ${s} is closed: closing what's left` });
+    }
+  }
+  return out;
+}
+
 // ---- Sizing ----
 
 export type SizingMode = "shares" | "multiplier" | "match" | "fixed_dollars";
