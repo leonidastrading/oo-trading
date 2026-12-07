@@ -3,6 +3,7 @@ import {
   DEFAULT_TICKERS,
   parseUniverse,
   strandedLegs,
+  proportionalStep,
   parseHHMM,
   pastCutoff,
   diffPositions,
@@ -290,5 +291,36 @@ describe("strandedLegs", () => {
     const u = parseUniverse(["AAPL"]);
     const r = strandedLegs({ AAPL: 0 }, { "AAPL+": 2 }, "invert", u);
     expect(r[0]).toMatchObject({ side: "BUY_TO_COVER", short: true, symbol: "AAPL", shares: 2 });
+  });
+});
+
+describe("proportionalStep", () => {
+  const e = { order: "A", herLot: 1040, mine: 1 };
+  it("opens from flat", () => {
+    expect(proportionalStep(0, 1040, 0, undefined, ["A"])).toEqual({ kind: "open" });
+  });
+  it("later pieces of her entry order only grow her lot", () => {
+    expect(proportionalStep(300, 1040, 1, { order: "A", herLot: 300, mine: 1 }, ["A"])).toEqual({ kind: "grow", herLot: 1040, order: "A" });
+  });
+  it("adopts the order when the entry fill wasn't reported yet", () => {
+    expect(proportionalStep(300, 1040, 1, { order: null, herLot: 300, mine: 1 }, ["A"]).kind).toBe("grow");
+  });
+  it("a second lot of the same size adds one share", () => {
+    expect(proportionalStep(1040, 2080, 1, e, ["B"])).toEqual({ kind: "trade", delta: 1, target: 2 });
+  });
+  it("a trim and re-add even out instead of drifting", () => {
+    const two = { order: "A", herLot: 1040, mine: 1 };
+    expect(proportionalStep(2080, 1820, 2, two, [])).toEqual({ kind: "trade", delta: 0, target: 2 });
+    expect(proportionalStep(1820, 2080, 2, two, ["C"])).toEqual({ kind: "trade", delta: 0, target: 2 });
+  });
+  it("halving sells half", () => {
+    expect(proportionalStep(2080, 1040, 2, e, [])).toEqual({ kind: "trade", delta: -1, target: 1 });
+  });
+  it("flat closes everything", () => {
+    expect(proportionalStep(2080, 0, 3, e, [])).toEqual({ kind: "trade", delta: -3, target: 0 });
+  });
+  it("a partly filled second order waits for the next whole share", () => {
+    expect(proportionalStep(1040, 1340, 1, e, ["B"])).toEqual({ kind: "trade", delta: 0, target: 1 });
+    expect(proportionalStep(1340, 2080, 1, e, ["B"])).toEqual({ kind: "trade", delta: 1, target: 2 });
   });
 });

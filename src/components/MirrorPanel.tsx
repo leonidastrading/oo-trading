@@ -294,7 +294,7 @@ export function MirrorPanel() {
                     >
                       Change
                     </button>
-                    <span className="text-xs text-muted">applies to each time she adds; sells always take the same fraction she sold</span>
+                    <span className="text-xs text-muted">for her first buy; after that you stay in proportion to her position (another lot her size adds the same again, trims and re-adds even out)</span>
                   </>
                 )}
               </div>

@@ -39,6 +39,8 @@ import {
   type HerFill,
   type OrderTrack,
   strandedLegs,
+  proportionalStep,
+  type LegEntry,
 } from "./logic";
 
 const K = {
@@ -89,6 +91,8 @@ export interface MirrorState {
   cutoffDoneOn: string | null;
   /** Her recent orders (by Alpaca order id): filled so far and shares sized for them. */
   herOrders: Record<string, OrderTrack>;
+  /** Per leg, the entry it was opened at (proportional sizing). */
+  legEntry: Record<string, LegEntry>;
 }
 
 export type SizingChoice = { mode: "shares"; shares: number } | { mode: "multiplier"; multiplier: number };
@@ -109,14 +113,18 @@ export interface LogLine {
 }
 
 const store = () => kv();
-const fresh = (): MirrorState => ({ her: null, legs: emptyLegs(), cursor: null, seenFills: [], lastFillPrice: {}, lastFillAt: {}, mode: null, lastPollAt: null, lastStatus: null, schwabError: null, direction: "invert", paused: false, sizing: null, extLimitPct: null, tickers: null, cutoff: null, cutoffDoneOn: null, herOrders: {} });
+const fresh = (): MirrorState => ({ her: null, legs: emptyLegs(), cursor: null, seenFills: [], lastFillPrice: {}, lastFillAt: {}, mode: null, lastPollAt: null, lastStatus: null, schwabError: null, direction: "invert", paused: false, sizing: null, extLimitPct: null, tickers: null, cutoff: null, cutoffDoneOn: null, herOrders: {}, legEntry: {} });
 
 async function loadState(): Promise<MirrorState> {
   const s = await store().get<MirrorState | string>(K.state);
   const v = typeof s === "string" ? (JSON.parse(s) as MirrorState) : s;
   return { ...fresh(), ...(v ?? {}), legs: { ...emptyLegs(), ...(v?.legs ?? {}) } };
 }
-const saveState = (s: MirrorState) => store().set(K.state, JSON.stringify(s));
+const saveState = (s: MirrorState) => {
+  // An entry only means something while its leg holds shares.
+  for (const leg of Object.keys(s.legEntry ?? {})) if (!((s.legs[leg] ?? 0) > 0)) delete s.legEntry[leg];
+  return store().set(K.state, JSON.stringify(s));
+};
 async function loadPending(): Promise<Pending[]> {
   const p = await store().get<Pending[] | string>(K.pending);
   return (typeof p === "string" ? (JSON.parse(p) as Pending[]) : p) ?? [];
@@ -327,7 +335,8 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
       return false;
     }
     if (intent.short && htb) log.add(`${intent.symbol} is hard-to-borrow: Schwab may reject the short or charge a borrow fee`, "warn");
-    const z = sizeBuy(ctx.sizing, intent.short ? bid : ask, intent.herShares, herPrice, intent.short ? Math.max(-held, 0) : Math.max(held, 0), { adds: intent.adds, multShares: intent.multShares });
+    const sz: SizingConfig = intent.fixedShares ? { ...ctx.sizing, mode: "shares", shares: intent.fixedShares } : ctx.sizing;
+    const z = sizeBuy(sz, intent.short ? bid : ask, intent.herShares, herPrice, intent.short ? Math.max(-held, 0) : Math.max(held, 0), { adds: intent.fixedShares ? 1 : intent.adds, multShares: intent.multShares });
     if (z.shares === 0) {
       log.add(`Skipped ${label}: ${z.why}`, "warn");
       return false;
@@ -368,7 +377,10 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
   await countOrder();
   const price = session === "regular" ? (isBuyish(intent.side) ? ask : bid) : Number(order.price);
   await recordTrade({ at: Date.now(), side: isBuyish(intent.side) ? "BUY" : "SELL", instruction: intent.side, symbol: intent.symbol, shares, price, dry: mode === "dry_run", leg: intent.leg, why: intent.why, orderId, herSymbol: intent.herSymbol, herShares: intent.herShares, herPrice, herFillAt, herNow });
-  if (/[+-]$/.test(intent.leg)) s.legs[intent.leg] = Math.max(0, (s.legs[intent.leg] ?? 0) + (intent.open ? shares : -shares));
+  if (/[+-]$/.test(intent.leg)) {
+    s.legs[intent.leg] = Math.max(0, (s.legs[intent.leg] ?? 0) + (intent.open ? shares : -shares));
+    if (intent.open && intent.entry) s.legEntry[intent.leg] = { order: intent.entry.order, herLot: intent.entry.herLot, mine: shares };
+  }
   return true;
 }
 
@@ -500,8 +512,38 @@ export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ 
       if (d.baselined.length) log.add(`Baseline recorded (no trade): ${d.baselined.map((x) => `${x} ${positions[x] ?? 0}`).join(", ")}`);
       for (const n of d.notes) log.add(n);
       if (d.intents.length && source === "stream") log.add("Triggered at once by her fill (Railway listener)");
+      const sizing = sizingOf(s, c);
+      // "N shares" / "$ per add": keep each leg in proportion to her side (see proportionalStep).
+      const proportional = sizing.mode === "shares" || sizing.mode === "fixed_dollars";
+      s.legEntry ??= {};
+      let intents: Intent[] = [];
+      for (const i of d.intents) {
+        if (!proportional) {
+          if (i.open || (i.shares ?? 0) > 0) intents.push(i);
+          continue;
+        }
+        const held = s.legs[i.leg] ?? 0;
+        const was = i.was ?? 0;
+        const is = i.is ?? 0;
+        // A leg opened before proportional sizing: take its current size against her side as the entry.
+        if (!s.legEntry[i.leg] && held > 0 && was > 0) s.legEntry[i.leg] = { order: null, herLot: was, mine: held };
+        const long = i.leg.endsWith("+");
+        const orders = [...new Set(newFills.filter((f) => f.symbol === i.herSymbol && (f.side.toLowerCase() === "buy") === long).map((f) => f.orderId ?? f.id))];
+        const step = proportionalStep(was, is, held, s.legEntry[i.leg], orders);
+        const buySide = i.short ? "SELL_SHORT" : "BUY";
+        const sellSide = i.short ? "BUY_TO_COVER" : "SELL";
+        if (step.kind === "open") {
+          intents.push({ ...i, open: true, side: buySide, shares: null, adds: 1, entry: { order: orders.at(-1) ?? null, herLot: is } });
+        } else if (step.kind === "grow") {
+          s.legEntry[i.leg] = { ...s.legEntry[i.leg], herLot: step.herLot, order: step.order };
+          log.add(`More of her entry order (${i.why}): your ${i.symbol} stays at ${held}`);
+        } else if (step.delta > 0) {
+          intents.push({ ...i, open: true, side: buySide, shares: null, fixedShares: step.delta, adds: 1, why: `${i.why} → you ${step.target}` });
+        } else if (step.delta < 0) {
+          intents.push({ ...i, open: false, side: sellSide, shares: -step.delta, why: `${i.why} → you ${step.target}` });
+        } else log.add(`${i.why}: your ${i.symbol} stays at ${held} (in proportion)`);
+      }
       // Daily cutoff: once past it, close the mirror's positions (once a day) and open nothing new until tomorrow.
-      let intents = d.intents;
       if (pastCutoff(sessionNow(), s.cutoff)) {
         if (s.cutoffDoneOn !== today() && marketSession(sessionNow()) !== "closed") {
           s.cutoffDoneOn = today();
@@ -511,9 +553,9 @@ export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ 
         for (const i of intents.filter((x) => x.open)) log.add(`After the ${s.cutoff} ET cutoff: not opening ${i.symbol} (${i.why})`, "warn");
         intents = intents.filter((x) => !x.open);
       }
-      const ctx: Ctx = { c, sizing: sizingOf(s, c), s, log, mode };
-      // One add per order of hers: later pieces of an order the mirror already followed add nothing.
-      for (const i of intents.filter((x) => x.open)) {
+      const ctx: Ctx = { c, sizing, s, log, mode };
+      // Multiplier / match: one add per order of hers; later pieces of an order already followed add nothing.
+      for (const i of intents.filter((x) => x.open && !proportional)) {
         const a = addsFor(newFills, i.herSymbol, i.leg.endsWith("+"), s.herOrders ?? {}, ctx.sizing.multiplier);
         s.herOrders = a.tracks;
         i.adds = a.adds;
@@ -522,7 +564,7 @@ export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ 
       const ids = Object.keys(s.herOrders ?? {});
       if (ids.length > 200) for (const id of ids.slice(0, ids.length - 200)) delete s.herOrders[id];
       for (const i of intents) {
-        if (i.open && i.adds === 0 && ctx.sizing.mode !== "multiplier" && ctx.sizing.mode !== "match") {
+        if (i.open && !proportional && i.adds === 0 && ctx.sizing.mode !== "multiplier" && ctx.sizing.mode !== "match") {
           log.add(`Another fill of her order already mirrored: no new ${i.symbol} (${i.why})`);
           continue;
         }
@@ -833,6 +875,8 @@ export async function setLegShares(raw: Record<string, unknown>): Promise<{ ok: 
     const s = await loadState();
     const before = { ...s.legs };
     s.legs = { ...s.legs, ...next };
+    // A corrected count becomes the new base: the next change of hers measures from it.
+    for (const k of keys) if (before[k] !== s.legs[k]) delete s.legEntry?.[k];
     await saveState(s);
     const log = new Logger();
     log.add(`Leg shares corrected: ${keys.filter((k) => before[k] !== s.legs[k]).map((k) => `${k} ${before[k]} → ${s.legs[k]}`).join(", ") || "no change"}`, "warn");

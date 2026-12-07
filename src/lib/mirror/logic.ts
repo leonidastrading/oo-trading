@@ -75,6 +75,13 @@ export interface Intent {
   adds?: number;
   /** Opening, "multiplier" sizing: shares owed from her orders' running totals (set when her fills are known). */
   multShares?: number | null;
+  /** Her side of the ticker before and after this change. */
+  was?: number;
+  is?: number;
+  /** Opening: buy exactly this many shares (proportional sizing), still cut to the $ caps. */
+  fixedShares?: number;
+  /** Opening a fresh position: once filled, remember her lot so later changes size proportionally. */
+  entry?: { order: string | null; herLot: number };
 }
 
 export interface DiffResult {
@@ -136,11 +143,13 @@ export function diffPositions(prev: Positions | null, now: Positions, legs: Legs
       const what = dir === "+" ? "long" : "short";
       const why = `her ${what} ${s} ${was} → ${is}`;
       if (is > was) {
-        buys.push({ leg, side: short ? "SELL_SHORT" : "BUY", open: true, short, symbol, shares: null, herShares: is - was, herSymbol: s, why });
+        buys.push({ leg, side: short ? "SELL_SHORT" : "BUY", open: true, short, symbol, shares: null, herShares: is - was, herSymbol: s, why, was, is });
       } else {
         const sh = sellShares(legs[leg] ?? 0, was, is);
-        if (sh > 0) sells.push({ leg, side: short ? "BUY_TO_COVER" : "SELL", open: false, short, symbol, shares: sh, herShares: was - is, herSymbol: s, why });
-        else notes.push(`${why}: leg ${leg} holds ${legs[leg] ?? 0} sh, nothing to sell`);
+        if (sh > 0) sells.push({ leg, side: short ? "BUY_TO_COVER" : "SELL", open: false, short, symbol, shares: sh, herShares: was - is, herSymbol: s, why, was, is });
+        else if (!(legs[leg] > 0)) notes.push(`${why}: leg ${leg} holds ${legs[leg] ?? 0} sh, nothing to sell`);
+        // A small trim can round to 0 here; proportional sizing (below) still gets to look at it.
+        else sells.push({ leg, side: short ? "BUY_TO_COVER" : "SELL", open: false, short, symbol, shares: 0, herShares: was - is, herSymbol: s, why, was, is });
       }
     }
   }
@@ -166,6 +175,42 @@ export function strandedLegs(now: Positions, legs: Legs, direction: Direction, u
     }
   }
   return out;
+}
+
+// ---- Proportional sizing ("N shares" / "$ per add") ----
+
+/** A mirror position opened from flat: her lot then (her shares once her entry order filled) and my shares for it. */
+export interface LegEntry {
+  order: string | null;
+  herLot: number;
+  mine: number;
+}
+
+export type LegStep =
+  /** Her side went from flat to a position: open as the sizing says, then remember the entry. */
+  | { kind: "open" }
+  /** More fills of her entry order: her lot is bigger, my size stays. */
+  | { kind: "grow"; herLot: number; order: string | null }
+  /** Buy (+) or sell (−) this many to stay in proportion; 0 = nothing. */
+  | { kind: "trade"; delta: number; target: number };
+
+/**
+ * Keep my leg in proportion to her side: target = round(her shares × my entry shares ÷ her entry lot). Trims and
+ * re-adds of hers even out instead of drifting, and late pieces of her entry order don't add shares.
+ * `orders` are her order ids behind the new opening fills (empty when the fills aren't reported yet).
+ */
+export function proportionalStep(was: number, is: number, held: number, entry: LegEntry | undefined, orders: string[]): LegStep {
+  if (is <= 0) return { kind: "trade", delta: -held, target: 0 };
+  if (!entry || !(held > 0) || was <= 0) {
+    if (is > was) return { kind: "open" };
+    const target = Math.max(held - sellShares(held, was, is), 0);
+    return { kind: "trade", delta: target - held, target };
+  }
+  if (is > was && orders.length > 0 && orders.every((o) => o === entry.order || entry.order === null) && new Set(orders).size === 1) {
+    return { kind: "grow", herLot: is, order: orders[0] };
+  }
+  const target = Math.max(Math.round((is * entry.mine) / entry.herLot), 0);
+  return { kind: "trade", delta: target - held, target };
 }
 
 // ---- Sizing ----
