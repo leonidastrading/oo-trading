@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { requireKv } from "@/lib/apiGuard";
-import { approvePending, rejectPending, flattenAll, setCutoff, setDirection, setExtLimit, setLegShares, setTickers, setMirrorMode, setMockPositions, setSizing } from "@/lib/mirror/engine";
+import { approvePending, rejectPending, flattenAll, setCaps, setCutoff, setDirection, setExtLimit, setLegShares, setTickers, setMirrorMode, setMockPositions, setSizing } from "@/lib/mirror/engine";
 
 export const dynamic = "force-dynamic";
 
@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest) {
   const missing = requireKv();
   if (missing) return missing;
-  const b = (await req.json().catch(() => null)) as { action?: string; mode?: string; id?: string; legs?: Record<string, unknown>; positions?: string; direction?: string; resetLegs?: boolean; sizing?: { mode?: string; shares?: unknown; multiplier?: unknown } | null; pct?: unknown; all?: boolean; tickers?: unknown; cutoff?: unknown; order?: string } | null;
+  const b = (await req.json().catch(() => null)) as { action?: string; mode?: string; id?: string; legs?: Record<string, unknown>; positions?: string; direction?: string; resetLegs?: boolean; sizing?: { mode?: string; shares?: unknown; multiplier?: unknown } | null; pct?: unknown; all?: boolean; tickers?: unknown; cutoff?: unknown; order?: string; position?: unknown } | null;
   if (!b?.action) return NextResponse.json({ ok: false, error: "Missing action" }, { status: 400 });
   const r =
     b.action === "mode"
@@ -29,6 +29,8 @@ export async function POST(req: NextRequest) {
                     ? await setTickers(b.tickers)
                     : b.action === "cutoff"
                       ? await setCutoff(b.cutoff ?? null)
+                      : b.action === "caps"
+                        ? await setCaps({ order: b.order, position: b.position })
                       : b.action === "extlimit"
                   ? await setExtLimit(b.pct)
                   : b.action === "mock"

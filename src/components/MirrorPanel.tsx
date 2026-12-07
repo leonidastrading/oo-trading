@@ -27,6 +27,7 @@ export function MirrorPanel() {
   const [sizeDraft, setSizeDraft] = useState<{ mode: "one" | "shares" | "multiplier" | "env"; shares: string; multiplier: string } | null>(null);
   const [newTicker, setNewTicker] = useState("");
   const [cutoffDraft, setCutoffDraft] = useState<string | null>(null);
+  const [capDraft, setCapDraft] = useState<{ order: string; position: string } | null>(null);
   const [flattenEverything, setFlattenEverything] = useState(false);
   const [showSettings, setShowSettings] = usePref<boolean>("stocks.mirror.showSettings", true, (x) => typeof x === "boolean");
   const [collapsed, setCollapsed] = usePref<boolean>("stocks.collapsed.mirror", false, (x) => typeof x === "boolean");
@@ -333,10 +334,63 @@ export function MirrorPanel() {
                   </button>
                 ))}
                 <span className="text-xs text-muted">
-                  {v.caps} · {v.ordersToday} orders today
+                  {v.ordersToday} orders today
                 </span>
               </div>
               {msg && <div className="text-xs text-ink-2">{msg}</div>}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-ink-2">Caps:</span>
+                {capDraft ? (
+                  <>
+                    <label className="flex items-center gap-1 text-xs text-muted">
+                      per order $
+                      <input
+                        inputMode="numeric"
+                        value={capDraft.order}
+                        onChange={(e) => setCapDraft({ ...capDraft, order: e.target.value })}
+                        placeholder="no cap"
+                        className="w-24 rounded border border-border bg-page px-1.5 py-1 text-sm text-ink"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1 text-xs text-muted">
+                      per ticker $
+                      <input
+                        inputMode="numeric"
+                        value={capDraft.position}
+                        onChange={(e) => setCapDraft({ ...capDraft, position: e.target.value })}
+                        placeholder="no cap"
+                        className="w-24 rounded border border-border bg-page px-1.5 py-1 text-sm text-ink"
+                      />
+                    </label>
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        void run({ action: "caps", order: capDraft.order, position: capDraft.position }, "Caps saved");
+                        setCapDraft(null);
+                      }}
+                      className="rounded-lg bg-accent px-3 py-1 text-xs font-semibold text-page"
+                    >
+                      Save
+                    </button>
+                    <button onClick={() => setCapDraft(null)} className="rounded-lg border border-border px-3 py-1 text-xs text-ink-2">
+                      Cancel
+                    </button>
+                    <span className="text-xs text-muted">blank = no cap</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-xs text-muted">{v.caps}</span>
+                    <button
+                      disabled={busy}
+                      onClick={() => setCapDraft({ order: v.capValues?.order ? String(v.capValues.order) : "", position: v.capValues?.position ? String(v.capValues.position) : "" })}
+                      className="rounded-lg border border-border px-2 py-1 text-xs text-ink-2"
+                    >
+                      Change
+                    </button>
+                  </>
+                )}
+              </div>
 
               {v.pending.length > 0 && (
                 <div className="space-y-2 rounded-lg border border-warn/60 p-2">

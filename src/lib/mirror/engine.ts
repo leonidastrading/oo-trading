@@ -106,6 +106,8 @@ export interface MirrorState {
   legEntry: Record<string, LegEntry>;
   /** Per leg: don't retry a failed catch-up order before this time (ms). */
   legRetryAt: Record<string, number>;
+  /** Dollar caps set on the dashboard (0 = no cap); missing = MAX_ORDER_DOLLARS / MAX_POSITION_DOLLARS. */
+  caps?: { order: number; position: number } | null;
   /** Set once the counts were moved from the old pair rule (her long TQQQ -> long SQQQ) to same-ticker trading. */
   sameTicker?: boolean;
   /** What that move did, logged by the next poll. */
@@ -256,8 +258,13 @@ async function myHeld(acct: TradingAccount, symbol: string): Promise<number> {
 }
 
 /** The sizing in force: the dashboard's choice over the env's, with the env's caps either way. */
-const sizingOf = (s: MirrorState, c: MirrorConfig): SizingConfig =>
-  !s.sizing ? c.sizing : s.sizing.mode === "shares" ? { ...c.sizing, mode: "shares", shares: s.sizing.shares } : { ...c.sizing, mode: "multiplier", multiplier: s.sizing.multiplier };
+const sizingOf = (s: MirrorState, c: MirrorConfig): SizingConfig => {
+  const z: SizingConfig = !s.sizing ? c.sizing : s.sizing.mode === "shares" ? { ...c.sizing, mode: "shares", shares: s.sizing.shares } : { ...c.sizing, mode: "multiplier", multiplier: s.sizing.multiplier };
+  if (!s.caps) return z;
+  // 0 = no cap.
+  return { ...z, maxOrderDollars: s.caps.order > 0 ? s.caps.order : Infinity, maxPositionDollars: s.caps.position > 0 ? s.caps.position : Infinity };
+};
+const capLabel = (n: number, what: string) => (Number.isFinite(n) ? `max $${n.toLocaleString("en-US")} ${what}` : `no ${what} cap`);
 
 const sizingLabel = (z: SizingConfig) =>
   z.mode === "shares" ? `${z.shares} share${z.shares === 1 ? "" : "s"} per add` : z.mode === "multiplier" ? `her shares × ${z.multiplier}` : z.mode === "match" ? `match her dollars × ${z.ratio}` : `$${z.fixedDollars} per add`;
@@ -1049,6 +1056,24 @@ export async function setExtLimit(raw: unknown): Promise<{ ok: boolean; error?: 
   return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
 }
 
+/** Dashboard dollar caps per order and per ticker; 0 or blank = no cap. */
+export async function setCaps(raw: { order?: unknown; position?: unknown }): Promise<{ ok: boolean; error?: string }> {
+  const val = (x: unknown) => (x === null || x === undefined || String(x).trim() === "" ? 0 : Number(String(x).replace(/[$,\s]/g, "")));
+  const order = val(raw.order);
+  const position = val(raw.position);
+  if (![order, position].every((n) => Number.isFinite(n) && n >= 0)) return { ok: false, error: "Use a dollar amount (blank for no cap)" };
+  const r = await withMirrorLock(async () => {
+    const s = await loadState();
+    s.caps = { order: Math.round(order), position: Math.round(position) };
+    await saveState(s);
+    const log = new Logger();
+    log.add(`Caps: ${capLabel(order > 0 ? order : Infinity, "per order")} · ${capLabel(position > 0 ? position : Infinity, "per ticker")}`, "warn");
+    await log.flush();
+    return { ok: true };
+  });
+  return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
+}
+
 /** Dashboard sizing: 1 share, N shares, or her shares × N. null goes back to MIRROR_SIZING. */
 export async function setSizing(raw: { mode?: string; shares?: unknown; multiplier?: unknown } | null): Promise<{ ok: boolean; error?: string }> {
   let choice: SizingChoice | null = null;
@@ -1115,6 +1140,8 @@ export interface MirrorView {
   cutoff: string | null;
   cutoffActive: boolean;
   caps: string;
+  /** The caps in effect, in $ (0 = no cap). */
+  capValues: { order: number; position: number } | null;
   her: Positions | null;
   herLive: Positions | null;
   /** Her open positions with average entry and open P/L, per symbol. */
@@ -1218,7 +1245,8 @@ export async function mirrorView(): Promise<MirrorView> {
     opposite: u.opposite,
     cutoff: s.cutoff,
     cutoffActive: pastCutoff(sessionNow(), s.cutoff),
-    caps: !z || !c ? "—" : `max $${z.maxOrderDollars}/order · $${z.maxPositionDollars} per ticker`,
+    caps: !z || !c ? "—" : `${capLabel(z.maxOrderDollars, "per order")} · ${capLabel(z.maxPositionDollars, "per ticker")}`,
+    capValues: !z ? null : { order: Number.isFinite(z.maxOrderDollars) ? z.maxOrderDollars : 0, position: Number.isFinite(z.maxPositionDollars) ? z.maxPositionDollars : 0 },
     her: s.her,
     herDetail,
     herLive,
