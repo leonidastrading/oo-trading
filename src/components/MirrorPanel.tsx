@@ -57,8 +57,8 @@ export function MirrorPanel() {
   };
   const setDirection = async (direction: "invert" | "copy" | "paused") => {
     if (!v) return;
-    if (direction === "copy" && !confirm("Copy her trades: her long X → I buy X; her short X → I buy X's pair (e.g. SQQQ for TQQQ). Switch to Copy?")) return;
-    if (direction === "invert" && v.direction !== "invert" && !confirm("Invert her trades: her long X → I buy X's pair (e.g. SQQQ for TQQQ); her short X → I buy X. Single tickers can't be inverted. Switch to Invert?")) return;
+    if (direction === "copy" && !confirm("Copy her trades: her long X → I buy X; her short X → I short X. Switch to Copy?")) return;
+    if (direction === "invert" && v.direction !== "invert" && !confirm("Invert her trades: her long X → I short X; her short X → I buy X. Switch to Invert?")) return;
     setBusy(true);
     setMsg(null);
     let r = (await act({ action: "direction", direction })) as { ok: boolean; error?: string; legsOpen?: boolean };
@@ -216,7 +216,7 @@ export function MirrorPanel() {
                 >
                   Add
                 </button>
-                <span className="text-xs text-muted">a pair (A/B) inverts by buying the other ticker; a single ticker inverts by shorting it (her long → I short, her short → I buy)</span>
+                <span className="text-xs text-muted">always her exact ticker: invert shorts it when she&apos;s long and buys it when she&apos;s short</span>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -462,8 +462,8 @@ export function MirrorPanel() {
                 </ul>
               </details>
               <p className="text-xs text-muted">
-                {v.direction === "invert" ? "Invert: her long TQQQ → I buy SQQQ; her short TQQQ → I buy TQQQ" : "Copy: her long TQQQ → I buy TQQQ; her short TQQQ → I buy SQQQ"} (pairs work the same way). When she reduces, the mirror sells the same fraction of the
-                shares it bought for that leg, never more than Schwab says I hold, and never my other shares. Runs within seconds of her fill when the Railway listener is up; the every-minute check is the backup.
+                {v.direction === "invert" ? "Invert: her long SQQQ → I short SQQQ; her short TQQQ → I buy TQQQ" : "Copy: her long TQQQ → I buy TQQQ; her short SQQQ → I short SQQQ"}, always in her exact ticker. When she reduces, the mirror closes the same fraction of the
+                shares it traded for that leg, never more than Schwab says I hold, and never my other shares. Runs within seconds of her fill when the Railway listener is up; the every-minute check is the backup.
               </p>
             </>
           )}

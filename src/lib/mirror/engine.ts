@@ -7,6 +7,9 @@ import { tokenStatus } from "../schwab/tokens";
 import { schwabOrder } from "../schwab/trading";
 import { heldStocks, stockQuotes, tradingAccount, type TradingAccount } from "../stocks/engine";
 import { cachedMinuteBars } from "../schwab/data";
+import { schwabGet } from "../schwab/client";
+import { cached } from "../cache";
+import { normalizeTransactions, type Fill, type SchwabTransaction } from "../realized";
 import { etParts } from "../time";
 import { herAccount, herFills, herHistory, herPositions, type HerDetail } from "./alpaca";
 import { MirrorConfigError, mirrorConfig, MIRROR_MODES, type MirrorConfig, type MirrorMode } from "./config";
@@ -19,6 +22,7 @@ import {
   legKeys,
   isBuyish,
   legTarget,
+  oldPairTarget,
   marketSession,
   mirrorOrder,
   parseHHMM,
@@ -90,7 +94,7 @@ export interface MirrorState {
   extLimitPct: number | null;
   /** Size chosen on the dashboard; wins over MIRROR_SIZING. */
   sizing: SizingChoice | null;
-  /** Authorized tickers ("TQQQ/SQQQ" pairs or "AAPL" singles); null = the default TQQQ/SQQQ pair. */
+  /** Authorized tickers ("AAPL"; old "TQQQ/SQQQ" pairs read as both tickers); null = TQQQ and SQQQ. */
   tickers: string[] | null;
   /** Daily cutoff "HH:MM" (ET, 24h): close the mirror's positions and open nothing new until tomorrow. */
   cutoff: string | null;
@@ -102,6 +106,10 @@ export interface MirrorState {
   legEntry: Record<string, LegEntry>;
   /** Per leg: don't retry a failed catch-up order before this time (ms). */
   legRetryAt: Record<string, number>;
+  /** Set once the counts were moved from the old pair rule (her long TQQQ -> long SQQQ) to same-ticker trading. */
+  sameTicker?: boolean;
+  /** What that move did, logged by the next poll. */
+  migrationNote?: string;
 }
 
 export type SizingChoice = { mode: "shares"; shares: number } | { mode: "multiplier"; multiplier: number };
@@ -127,7 +135,44 @@ const fresh = (): MirrorState => ({ her: null, legs: emptyLegs(), cursor: null, 
 async function loadState(): Promise<MirrorState> {
   const s = await store().get<MirrorState | string>(K.state);
   const v = typeof s === "string" ? (JSON.parse(s) as MirrorState) : s;
-  return { ...fresh(), ...(v ?? {}), legs: { ...emptyLegs(), ...(v?.legs ?? {}) } };
+  const st: MirrorState = { ...fresh(), ...(v ?? {}), legs: { ...emptyLegs(), ...(v?.legs ?? {}) } };
+  if (!st.sameTicker) toSameTicker(st, !v);
+  return st;
+}
+
+/**
+ * Move the mirror's counts from the old pair rule (invert her long TQQQ -> long SQQQ) to same-ticker trading
+ * (her long TQQQ -> short TQQQ). Legs that hold the same thing either way keep their count; a leg that held the
+ * pair's other ticker can't be carried over: it's set to 0 and the mirror pauses so those shares are closed by
+ * hand (or the counts corrected) before it trades again.
+ */
+function toSameTicker(st: MirrorState, isNew: boolean) {
+  st.sameTicker = true;
+  const pairs: Record<string, string> = {};
+  for (const e of st.tickers ?? ["TQQQ/SQQQ"]) {
+    const [a, b] = e.toUpperCase().split("/");
+    if (a && b) {
+      pairs[a] = b;
+      pairs[b] = a;
+    }
+  }
+  if (st.tickers) st.tickers = parseUniverse(st.tickers).entries;
+  if (isNew) return;
+  const u = universeOf(st);
+  const moved: string[] = [];
+  for (const [leg, n] of Object.entries(st.legs)) {
+    if (!(n > 0)) continue;
+    const was = oldPairTarget(leg, st.direction, pairs);
+    const now = legTarget(leg, st.direction, u);
+    if (was.symbol === now.symbol && was.short === now.short) continue;
+    moved.push(`${n} ${was.symbol}${was.short ? " short" : ""} (leg ${leg})`);
+    st.legs[leg] = 0;
+    delete st.legEntry?.[leg];
+  }
+  if (moved.length) {
+    st.paused = true;
+    st.migrationNote = `Switched to trading her exact ticker (short when she's long). The mirror held ${moved.join(", ")} under the old pair rule: those counts were set to 0 and the mirror is PAUSED. Close those shares in Schwab (or correct the counts), then resume.`;
+  } else st.migrationNote = "Switched to trading her exact ticker: short when she's long (invert), long when she's short.";
 }
 const saveState = (s: MirrorState) => {
   // An entry only means something while its leg holds shares.
@@ -250,6 +295,32 @@ async function marks(symbols: string[]): Promise<{ last: Record<string, number>;
   return { last, prev };
 }
 
+/** My actual Schwab fills today in these tickers (every one, the mirror's or not), oldest first. */
+async function mySchwabFills(acct: TradingAccount, dayStart: number, symbols: string[]): Promise<Fill[]> {
+  const res = await cached(`mirror:myfills:${acct.hash.slice(-8)}`, 30_000, async () => {
+    const raw = await schwabGet<SchwabTransaction[]>(`/trader/v1/accounts/${acct.hash}/transactions`, {
+      startDate: new Date(dayStart).toISOString(),
+      endDate: new Date().toISOString(),
+      types: "TRADE",
+    });
+    return Array.isArray(raw) ? raw : [];
+  });
+  if (!res.data) throw new Error(res.error ?? "Couldn't read Schwab transactions");
+  return normalizeTransactions(res.data)
+    .filter((f) => f.assetType !== "OPTION" && symbols.includes(f.symbol) && f.time >= dayStart && f.qty !== 0)
+    .sort((a, b) => a.time - b.time);
+}
+
+/** My P/L today in these tickers exactly as Schwab counts it: from my real fills and positions (fees aside). */
+async function mySchwabToday(symbols: string[], dayStart: number, last: Record<string, number>, prev: Record<string, number | null>): Promise<{ pl: number; fills: Fill[] }> {
+  const acct = await tradingAccount();
+  const [fills, held] = await Promise.all([mySchwabFills(acct, dayStart, symbols), heldStocks(acct)]);
+  const now: Positions = {};
+  for (const h of held) if (symbols.includes(h.symbol)) now[h.symbol] = h.qty;
+  const pl = herSymbolsPnl(now, fills.map((f) => ({ side: f.qty > 0 ? "buy" : "sell", qty: Math.abs(f.qty), symbol: f.symbol, price: f.price })), last, prev);
+  return { pl, fills };
+}
+
 interface CurvePoint {
   t: number;
   dry: number;
@@ -271,12 +342,17 @@ async function samplePnl(throttle = false): Promise<void> {
   const traded = [...new Set(trades.map((t) => t.symbol))];
   const open = traded.some((sym) => trades.filter((t) => t.symbol === sym).reduce((n, t) => n + (t.side === "BUY" ? t.shares : -t.shares), 0) !== 0);
   if (!open && !trades.some((t) => t.at >= dayStart)) return;
-  const { last, prev } = await marks(traded);
-  const point: CurvePoint = {
-    t: Date.now(),
-    dry: pnlSince(trades.filter((t) => t.dry), dayStart, last, prev),
-    live: pnlSince(trades.filter((t) => !t.dry), dayStart, last, prev),
-  };
+  const syms = [...new Set([...universeOf(await loadState()).symbols, ...traded])];
+  const { last, prev } = await marks(syms);
+  let live = pnlSince(trades.filter((t) => !t.dry), dayStart, last, prev);
+  if (trades.some((t) => !t.dry)) {
+    try {
+      live = (await mySchwabToday(syms, dayStart, last, prev)).pl;
+    } catch {
+      // Schwab unreachable: the mirror's own record for this point.
+    }
+  }
+  const point: CurvePoint = { t: Date.now(), dry: pnlSince(trades.filter((t) => t.dry), dayStart, last, prev), live };
   await store().set(K.curve(date), JSON.stringify([...curve, point].slice(-1500)), { px: 8 * 86_400_000 });
   await store().hset(K.daily("dry"), date, point.dry);
   await store().hset(K.daily("live"), date, point.live);
@@ -592,6 +668,10 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
     const log = new Logger();
     const s = await loadState();
     s.lastPollAt = Date.now();
+    if (s.migrationNote) {
+      log.add(s.migrationNote, s.paused ? "error" : "warn");
+      delete s.migrationNote;
+    }
     const status = (text: string, level: LogLine["level"]) => {
       if (s.lastStatus !== text) log.add(text, level);
       s.lastStatus = text;
@@ -1193,6 +1273,43 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
     mk = await marks([...u.symbols, ...trades.map((t) => t.symbol)]);
     const { last, prev } = mk;
     mine.today = pnlSince(trades, dayStart, last, prev);
+    if (kind === "live") {
+      // What Schwab says: my real fills and positions. Each mirror trade takes its real fill price; fills the
+      // mirror didn't place (by hand) are listed too.
+      const syms = [...new Set([...u.symbols, ...trades.map((t) => t.symbol)])];
+      const real = await mySchwabToday(syms, dayStart, last, prev);
+      mine.today = real.pl;
+      const byOrder = new Map<string, Fill[]>();
+      for (const f of real.fills) byOrder.set(f.orderId, [...(byOrder.get(f.orderId) ?? []), f]);
+      const used = new Set<string>();
+      mine.trades = mine.trades.map((t) => {
+        const fs = t.orderId ? byOrder.get(String(t.orderId)) : undefined;
+        if (!fs) return t;
+        used.add(String(t.orderId));
+        const q = fs.reduce((n, f) => n + Math.abs(f.qty), 0);
+        const fixed = { ...t, shares: q, price: Math.round((fs.reduce((n, f) => n + Math.abs(f.qty) * f.price, 0) / q) * 10000) / 10000 };
+        return { ...fixed, diff: fillDiff(fixed) };
+      });
+      for (const [id, fs] of byOrder) {
+        if (used.has(id)) continue;
+        const q = fs.reduce((n, f) => n + f.qty, 0);
+        if (!q) continue;
+        const shares = Math.abs(q);
+        const t: MirrorTrade = {
+          at: fs[0].time,
+          side: q > 0 ? "BUY" : "SELL",
+          symbol: fs[0].symbol,
+          shares,
+          price: Math.round((fs.reduce((n, f) => n + Math.abs(f.qty) * f.price, 0) / fs.reduce((n, f) => n + Math.abs(f.qty), 0)) * 10000) / 10000,
+          dry: false,
+          leg: "manual*",
+          why: "not placed by the mirror (by hand)",
+          orderId: id,
+        };
+        mine.trades.push({ ...t, diff: fillDiff(t) });
+      }
+      mine.trades.sort((a, b) => a.at - b.at);
+    }
     const daily = await store().hgetall<number | string>(K.daily(kind));
     mine.week = Math.round((Object.entries(daily).reduce((sum, [d, v]) => (d >= monday && d < date ? sum + Number(v) : sum), 0) + mine.today) * 100) / 100;
     mine.curve = (await loadCurve(date)).map((p) => ({ t: p.t, pl: p[kind] }));

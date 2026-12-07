@@ -13,6 +13,8 @@ import {
   diffPositions,
   emptyLegs,
   legSymbol,
+  legTarget,
+  oldPairTarget,
   limitPrice,
   marketSession,
   mirrorOrder,
@@ -45,19 +47,19 @@ describe("inverse mirror: diff and legs", () => {
   it("an unchanged position does nothing", () => {
     expect(diffPositions({ TQQQ: 10, SQQQ: -5 }, { TQQQ: 10, SQQQ: -5 }, legs({ "TQQQ+": 3 }), "invert", U).intents).toEqual([]);
   });
-  it("her long grows: BUY the opposite ETF on leg X+", () => {
+  it("her long grows: SELL_SHORT the same ETF on leg X+", () => {
     const [i] = diffPositions({ TQQQ: 0, SQQQ: 0 }, { TQQQ: 40, SQQQ: 0 }, legs(), "invert", U).intents;
-    expect(i).toMatchObject({ leg: "TQQQ+", side: "BUY", symbol: "SQQQ", shares: null, herShares: 40 });
+    expect(i).toMatchObject({ leg: "TQQQ+", side: "SELL_SHORT", short: true, symbol: "TQQQ", shares: null, herShares: 40 });
     const [j] = diffPositions({ TQQQ: 0, SQQQ: 5 }, { TQQQ: 0, SQQQ: 8 }, legs(), "invert", U).intents;
-    expect(j).toMatchObject({ leg: "SQQQ+", side: "BUY", symbol: "TQQQ", herShares: 3 });
+    expect(j).toMatchObject({ leg: "SQQQ+", side: "SELL_SHORT", symbol: "SQQQ", herShares: 3 });
   });
-  it("her long shrinks: SELL the same fraction of the leg (rounded)", () => {
+  it("her long shrinks: BUY_TO_COVER the same fraction of the leg (rounded)", () => {
     const [i] = diffPositions({ TQQQ: 100, SQQQ: 0 }, { TQQQ: 75, SQQQ: 0 }, legs({ "TQQQ+": 10 }), "invert", U).intents;
-    expect(i).toMatchObject({ leg: "TQQQ+", side: "SELL", symbol: "SQQQ", shares: 3 }); // round(10 × 25/100) = 3
+    expect(i).toMatchObject({ leg: "TQQQ+", side: "BUY_TO_COVER", symbol: "TQQQ", shares: 3 }); // round(10 × 25/100) = 3
   });
-  it("her long goes to zero: SELL every share of the leg", () => {
+  it("her long goes to zero: cover every share of the leg", () => {
     const [i] = diffPositions({ TQQQ: 100, SQQQ: 0 }, { TQQQ: 0, SQQQ: 0 }, legs({ "TQQQ+": 7 }), "invert", U).intents;
-    expect(i).toMatchObject({ side: "SELL", symbol: "SQQQ", shares: 7 });
+    expect(i).toMatchObject({ side: "BUY_TO_COVER", symbol: "TQQQ", shares: 7 });
   });
   it("her short grows: BUY the same ETF on leg X-", () => {
     const [i] = diffPositions({ TQQQ: 0, SQQQ: 0 }, { TQQQ: -30, SQQQ: 0 }, legs(), "invert", U).intents;
@@ -72,7 +74,7 @@ describe("inverse mirror: diff and legs", () => {
   it("a long-to-short flip closes one leg and opens the other, sell first", () => {
     const r = diffPositions({ TQQQ: 50, SQQQ: 0 }, { TQQQ: -20, SQQQ: 0 }, legs({ "TQQQ+": 4 }), "invert", U);
     expect(r.intents.map((i) => [i.leg, i.side, i.symbol, i.shares])).toEqual([
-      ["TQQQ+", "SELL", "SQQQ", 4],
+      ["TQQQ+", "BUY_TO_COVER", "TQQQ", 4],
       ["TQQQ-", "BUY", "TQQQ", null],
     ]);
   });
@@ -137,12 +139,12 @@ describe("inverse mirror: market hours and orders", () => {
 });
 
 describe("copy direction", () => {
-  it("her long X → buy X; her short X → buy the opposite", () => {
-    expect(legSymbol("TQQQ+", "copy", U)).toBe("TQQQ");
-    expect(legSymbol("TQQQ-", "copy", U)).toBe("SQQQ");
-    expect(legSymbol("SQQQ+", "copy", U)).toBe("SQQQ");
-    expect(legSymbol("SQQQ-", "copy", U)).toBe("TQQQ");
-    expect(legSymbol("TQQQ+", "invert", U)).toBe("SQQQ");
+  it("her long X → buy X; her short X → short X (always her ticker)", () => {
+    expect(legTarget("TQQQ+", "copy", U)).toEqual({ symbol: "TQQQ", short: false });
+    expect(legTarget("TQQQ-", "copy", U)).toEqual({ symbol: "TQQQ", short: true });
+    expect(legTarget("SQQQ+", "invert", U)).toEqual({ symbol: "SQQQ", short: true });
+    expect(legTarget("SQQQ-", "invert", U)).toEqual({ symbol: "SQQQ", short: false });
+    expect(legSymbol("TQQQ+", "invert", U)).toBe("TQQQ");
     const [buy] = diffPositions({ TQQQ: 0, SQQQ: 0 }, { TQQQ: 40, SQQQ: 0 }, emptyLegs(), "copy", U).intents;
     expect(buy).toMatchObject({ side: "BUY", symbol: "TQQQ", leg: "TQQQ+" });
     const [sell] = diffPositions({ TQQQ: 40, SQQQ: 0 }, { TQQQ: 20, SQQQ: 0 }, { ...emptyLegs(), "TQQQ+": 6 }, "copy", U).intents;
@@ -198,11 +200,11 @@ describe("herSymbolsPnl", () => {
 });
 
 describe("authorized tickers", () => {
-  it("parses pairs and singles, rejects junk", () => {
+  it("parses tickers (an old pair as its two tickers), rejects junk", () => {
     const u = parseUniverse(["tqqq/sqqq", " AAPL ", "SOXL/SOXS"]);
     expect(u.symbols).toEqual(["TQQQ", "SQQQ", "AAPL", "SOXL", "SOXS"]);
-    expect(u.opposite).toEqual({ TQQQ: "SQQQ", SQQQ: "TQQQ", SOXL: "SOXS", SOXS: "SOXL" });
-    expect(u.entries).toEqual(["TQQQ/SQQQ", "AAPL", "SOXL/SOXS"]);
+    expect(u.opposite).toEqual({});
+    expect(u.entries).toEqual(["TQQQ", "SQQQ", "AAPL", "SOXL", "SOXS"]);
     expect(() => parseUniverse(["TQQQ", "TQQQ/SQQQ"])).toThrow(/twice/);
     expect(() => parseUniverse(["A/B/C"])).toThrow();
     expect(() => parseUniverse(["$$$"])).toThrow(/valid/);
@@ -214,8 +216,8 @@ describe("authorized tickers", () => {
     expect(diffPositions({ AAPL: 10 }, { AAPL: 5 }, { "AAPL+": 4 }, "invert", u).intents[0]).toMatchObject({ side: "BUY_TO_COVER", open: false, short: true, shares: 2 });
     expect(diffPositions({ AAPL: 0 }, { AAPL: -10 }, {}, "invert", u).intents[0]).toMatchObject({ side: "BUY", short: false });
     expect(diffPositions({ AAPL: 0 }, { AAPL: -10 }, {}, "copy", u).intents[0]).toMatchObject({ side: "SELL_SHORT", short: true });
-    // a pair never shorts
-    expect(diffPositions({ TQQQ: 0, SQQQ: 0 }, { TQQQ: 10, SQQQ: 0 }, {}, "invert", U).intents[0]).toMatchObject({ side: "BUY", symbol: "SQQQ", short: false });
+    // TQQQ and SQQQ work the same way: her ticker, shorted
+    expect(diffPositions({ TQQQ: 0, SQQQ: 0 }, { TQQQ: 10, SQQQ: 0 }, {}, "invert", U).intents[0]).toMatchObject({ side: "SELL_SHORT", symbol: "TQQQ", short: true });
   });
   it("short legs price like buys/sells", () => {
     expect(limitPrice("BUY_TO_COVER", 99.9, 100, 0.2)).toBe(100.2);
@@ -225,7 +227,7 @@ describe("authorized tickers", () => {
   it("only watches authorized symbols", () => {
     const u = parseUniverse(["SOXL/SOXS"]);
     const r = diffPositions({ SOXL: 0, SOXS: 0 }, { SOXL: 5, SOXS: 0, TQQQ: 100 }, {}, "invert", u);
-    expect(r.intents.map((i) => i.symbol)).toEqual(["SOXS"]);
+    expect(r.intents.map((i) => i.symbol)).toEqual(["SOXL"]);
   });
 });
 
@@ -274,12 +276,22 @@ describe("one add per order of hers", () => {
   });
 });
 
+describe("move to same-ticker trading", () => {
+  const pairs = { TQQQ: "SQQQ", SQQQ: "TQQQ" };
+  it("short-side legs meant the same thing before (long her ticker); long-side legs held the other ETF", () => {
+    expect(oldPairTarget("TQQQ-", "invert", pairs)).toEqual({ symbol: "TQQQ", short: false });
+    expect(legTarget("TQQQ-", "invert", U)).toEqual({ symbol: "TQQQ", short: false });
+    expect(oldPairTarget("SQQQ+", "invert", pairs)).toEqual({ symbol: "TQQQ", short: false });
+    expect(legTarget("SQQQ+", "invert", U)).toEqual({ symbol: "SQQQ", short: true });
+  });
+});
+
 describe("strandedLegs", () => {
   const U2 = parseUniverse(DEFAULT_TICKERS);
   it("closes a leg left holding shares after she went flat", () => {
     const r = strandedLegs({ TQQQ: 0, SQQQ: 0 }, { "TQQQ+": 1, "TQQQ-": 0, "SQQQ+": 0, "SQQQ-": 0 }, "invert", U2);
     expect(r).toHaveLength(1);
-    expect(r[0]).toMatchObject({ leg: "TQQQ+", side: "SELL", open: false, symbol: "SQQQ", shares: 1 });
+    expect(r[0]).toMatchObject({ leg: "TQQQ+", side: "BUY_TO_COVER", open: false, symbol: "TQQQ", shares: 1 });
   });
   it("leaves legs alone while she still holds that side", () => {
     expect(strandedLegs({ TQQQ: 500, SQQQ: 0 }, { "TQQQ+": 2 }, "invert", U2)).toEqual([]);

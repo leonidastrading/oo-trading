@@ -1,41 +1,35 @@
 // Mirror: pure logic (no I/O), so every rule here is unit-tested.
 //
-// It watches the authorized tickers in another account and copies or inverts her changes in mine. Each
-// (symbol, direction) of hers is a "leg" holding the shares the mirror bought for it. Invert, with the pair
-// TQQQ/SQQQ:
-//   her long TQQQ grows   -> BUY SQQQ (leg "TQQQ+")     her long TQQQ shrinks  -> SELL that fraction of leg TQQQ+
-//   her short TQQQ grows  -> BUY TQQQ (leg "TQQQ-")     her short TQQQ shrinks -> SELL that fraction of leg TQQQ-
-// Copy swaps the two: her long X -> BUY X, her short X -> BUY X's opposite. A ticker entered alone (AAPL) has no
-// opposite, so the mirror shorts it instead: invert her long AAPL -> SELL_SHORT AAPL (closed with BUY_TO_COVER),
-// copy her short AAPL -> SELL_SHORT AAPL.
+// It watches the authorized tickers in another account and copies or inverts her changes in mine, always in the
+// same ticker she trades, so the two results compare directly. Each (symbol, direction) of hers is a "leg"
+// holding the shares the mirror traded for it. Invert:
+//   her long TQQQ grows   -> SELL_SHORT TQQQ (leg "TQQQ+")   shrinks -> BUY_TO_COVER that fraction of leg TQQQ+
+//   her short TQQQ grows  -> BUY TQQQ (leg "TQQQ-")          shrinks -> SELL that fraction of leg TQQQ-
+// Copy: her long X -> BUY X, her short X -> SELL_SHORT X.
 import { etParts, isTradingDay } from "../time";
 
-/** The authorized tickers: each symbol, and its opposite for those entered as a pair ("TQQQ/SQQQ"). */
+/** The authorized tickers. `opposite` is always empty now: the mirror trades her ticker, short or long. */
 export interface Universe {
   entries: string[];
   symbols: string[];
   opposite: Record<string, string>;
 }
-export const DEFAULT_TICKERS = ["TQQQ/SQQQ"];
+export const DEFAULT_TICKERS = ["TQQQ", "SQQQ"];
 const SYM = /^[A-Z][A-Z0-9.]{0,9}$/;
 
-/** Parse entries like "TQQQ/SQQQ" (a pair) or "AAPL" (a single). Throws a readable error. */
+/** Parse entries like "AAPL" (or an old "TQQQ/SQQQ" pair, taken as its two tickers). Throws a readable error. */
 export function parseUniverse(entries: string[]): Universe {
   const u: Universe = { entries: [], symbols: [], opposite: {} };
   for (const raw of entries) {
     const parts = raw.toUpperCase().replace(/\s+/g, "").split("/").filter(Boolean);
-    if (parts.length < 1 || parts.length > 2) throw new Error(`"${raw}": use one ticker (AAPL) or a pair (TQQQ/SQQQ)`);
+    if (parts.length < 1 || parts.length > 2) throw new Error(`"${raw}": use one ticker (AAPL)`);
     for (const p of parts) {
       if (!SYM.test(p)) throw new Error(`"${p}" isn't a valid ticker`);
       if (u.symbols.includes(p)) throw new Error(`${p} is listed twice`);
     }
-    if (parts.length === 2 && parts[0] === parts[1]) throw new Error(`"${raw}": a pair needs two different tickers`);
+    if (parts.length === 2 && parts[0] === parts[1]) throw new Error(`${parts[0]} is listed twice`);
     u.symbols.push(...parts);
-    if (parts.length === 2) {
-      u.opposite[parts[0]] = parts[1];
-      u.opposite[parts[1]] = parts[0];
-    }
-    u.entries.push(parts.join("/"));
+    u.entries.push(...parts);
   }
   if (u.symbols.length > 30) throw new Error("At most 30 tickers");
   return u;
@@ -96,15 +90,25 @@ export interface DiffResult {
 export type Direction = "invert" | "copy";
 
 /**
- * What a leg holds in my account. Invert: her long -> the opposite, her short -> the same. Copy: her long -> the
- * same, her short -> the opposite. "The opposite" is the pair's other ticker, or a short of the same ticker
- * when it has no pair.
+ * What a leg holds in my account, always in her ticker. Invert: her long -> short it, her short -> long it.
+ * Copy: her long -> long, her short -> short.
  */
 export function legTarget(leg: LegKey, dir: Direction, u: Universe): { symbol: string; short: boolean } {
+  void u;
+  const her = legHer(leg);
+  const long = leg.endsWith("+");
+  return { symbol: her, short: long === (dir === "invert") };
+}
+
+/**
+ * What a leg held under the old pair rule (TQQQ/SQQQ: invert her long TQQQ -> long SQQQ), for moving the
+ * mirror's counts to same-ticker trading. `pairs` maps each paired ticker to its partner.
+ */
+export function oldPairTarget(leg: LegKey, dir: Direction, pairs: Record<string, string>): { symbol: string; short: boolean } {
   const her = legHer(leg);
   const long = leg.endsWith("+");
   if (long !== (dir === "invert")) return { symbol: her, short: false };
-  const opp = u.opposite[her];
+  const opp = pairs[her];
   return opp ? { symbol: opp, short: false } : { symbol: her, short: true };
 }
 export const legSymbol = (leg: LegKey, dir: Direction, u: Universe): string => legTarget(leg, dir, u).symbol;

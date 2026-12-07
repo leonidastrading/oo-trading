@@ -71,14 +71,14 @@ export function MirrorPnlCard() {
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <Tile label="Her today" v={d.her.today} note="her whole Alpaca account" />
         <Tile label="Her this week" v={d.her.week} note="since Monday" />
-        <Tile label="Me today" v={d.mine.today} note={`mirror ${kindNote}`} />
+        <Tile label="Me today" v={d.mine.today} note={d.kind === "live" ? "my Schwab fills in these tickers" : `mirror ${kindNote}`} />
         <Tile label="Me this week" v={d.mine.week} note="since Monday" />
       </div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <Tile label="Her TQQQ/SQQQ today" v={d.her.symbolsToday} note="just these two ETFs" />
         <Tile label="Difference today" v={diff(d.mine.today, d.her.symbolsToday)} note="me − her TQQQ/SQQQ" />
         <Tile label="Difference this week" v={diff(d.mine.week, d.her.week)} note="me − her whole account" />
-        <Tile label="Delay cost today" v={anyLag ? Math.round(lagTotal * 100) / 100 : null} cost note={`what her fill → my order delay cost${anyEstimated ? " (≈ partly estimated)" : ""}; − = it helped`} />
+        <Tile label="Slippage today" v={anyLag ? Math.round(lagTotal * 100) / 100 : null} cost note={`my fill prices vs hers × my shares${anyEstimated ? " (≈ partly estimated)" : ""}; − = I got a better price`} />
       </div>
       {d.her.error && <div className="text-xs text-loss">Her P/L: {d.her.error}</div>}
       {d.mine.error && <div className="text-xs text-loss">My P/L: {d.mine.error}</div>}
@@ -154,8 +154,8 @@ export function MirrorPnlCard() {
                 <th className="py-1 pr-2 font-normal">My order</th>
                 <th className="py-1 pr-2 text-right font-normal">Delay</th>
                 <th className="py-1 pr-2 text-right font-normal">Her ETF moved</th>
-                <th className="py-1 pr-2 text-right font-normal">Price diff</th>
-                <th className="py-1 text-right font-normal">Delay cost</th>
+                <th className="py-1 pr-2 text-right font-normal">Mine − hers</th>
+                <th className="py-1 text-right font-normal">Slippage</th>
               </tr>
             </thead>
             <tbody>
@@ -184,7 +184,8 @@ export function MirrorPnlCard() {
             </tbody>
           </table>
           <div className="mt-1 text-xs text-muted">
-            Same ETF (copy): the cost is the price difference × shares. Opposite ETF (invert): estimated from how far her ETF moved before my order, reversed, on my order size.
+            My actual Schwab fill price vs her fill price, × my shares; + = it cost me (I bought higher or sold lower than she
+            traded), − = I got a better price. Trades from before the switch to her exact ticker (&ldquo;other ETF&rdquo;) are estimated.
           </div>
         </div>
       )}
