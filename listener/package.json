@@ -1,0 +1,9 @@
+{
+  "name": "oo-mirror-listener",
+  "private": true,
+  "description": "Always-on listener (Railway): hears her Alpaca fills and triggers the inverse mirror at once.",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "start": "node index.mjs" },
+  "dependencies": { "ws": "8.18.0" }
+}

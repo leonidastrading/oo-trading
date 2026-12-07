@@ -209,7 +209,7 @@ export function MirrorPanel() {
               </details>
               <p className="text-xs text-muted">
                 Her long TQQQ → I buy SQQQ; her short TQQQ → I buy TQQQ (and the same with SQQQ). When she reduces, the mirror sells the same fraction of the
-                shares it bought for that leg, never more than Schwab says I hold, and never my other TQQQ/SQQQ shares. Checked every minute.
+                shares it bought for that leg, never more than Schwab says I hold, and never my other TQQQ/SQQQ shares. Runs within seconds of her fill when the Railway listener is up; the every-minute check is the backup.
               </p>
             </>
           )}

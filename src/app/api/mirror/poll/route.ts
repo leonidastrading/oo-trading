@@ -8,7 +8,8 @@ export const maxDuration = 45;
 
 /**
  * Inverse mirror poll, every minute. Vercel Cron sends "Authorization: Bearer <CRON_SECRET>"; an outside
- * scheduler can use the same header or ?key=<CRON_SECRET>. Nothing else may call it.
+ * scheduler can use the same header or ?key=<CRON_SECRET>. The Railway listener calls it (?source=stream) the
+ * moment she gets a fill. Nothing else may call it.
  */
 async function handle(req: NextRequest) {
   if (!mirrorCronAuthorized(req.headers.get("authorization"), req.nextUrl.searchParams.get("key"))) {
@@ -16,7 +17,7 @@ async function handle(req: NextRequest) {
   }
   const missing = requireKv();
   if (missing) return missing;
-  const r = await pollMirror();
+  const r = await pollMirror(req.nextUrl.searchParams.get("source") === "stream" ? "stream" : "cron");
   return NextResponse.json(r, { status: r.ok || r.busy ? 200 : 500 });
 }
 

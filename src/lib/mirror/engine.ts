@@ -200,7 +200,7 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
 }
 
 /** One poll: read her account, diff it, act on the changes. Called by the cron every minute. */
-export async function pollMirror(): Promise<{ ok: boolean; busy?: boolean; error?: string; intents?: number }> {
+export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ ok: boolean; busy?: boolean; error?: string; intents?: number }> {
   const r = await withMirrorLock(async () => {
     const log = new Logger();
     const s = await loadState();
@@ -248,6 +248,7 @@ export async function pollMirror(): Promise<{ ok: boolean; busy?: boolean; error
       const d = diffPositions(s.her, positions, s.legs);
       if (d.baselined.length) log.add(`Baseline recorded (no trade): ${d.baselined.map((x) => `${x} ${positions[x] ?? 0}`).join(", ")}`);
       for (const n of d.notes) log.add(n);
+      if (d.intents.length && source === "stream") log.add("Triggered at once by her fill (Railway listener)");
       const ctx: Ctx = { c, s, log, mode };
       for (const i of d.intents) await execute(ctx, i, s.lastFillPrice[i.herSymbol] ?? prices[i.herSymbol] ?? null, mode);
       s.her = { ...positions };
