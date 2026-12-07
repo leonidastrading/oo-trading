@@ -333,8 +333,7 @@ export function MirrorPanel() {
                   </button>
                 ))}
                 <span className="text-xs text-muted">
-                  {v.caps} · today {v.ordersToday}
-                  {v.maxOrdersPerDay !== null ? `/${v.maxOrdersPerDay}` : ""} orders
+                  {v.caps} · {v.ordersToday} orders today
                 </span>
               </div>
               {msg && <div className="text-xs text-ink-2">{msg}</div>}

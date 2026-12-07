@@ -269,8 +269,6 @@ interface Ctx {
   s: MirrorState;
   log: Logger;
   mode: MirrorMode;
-  /** Flatten / cutoff: not held back by the daily order cap. */
-  force?: boolean;
 }
 
 /**
@@ -278,7 +276,7 @@ interface Ctx {
  * approve: queue it (sized again with a fresh quote when approved). auto: place it now.
  */
 async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: MirrorMode, herFillAt: number | null = null): Promise<boolean> {
-  const { c, s, log } = ctx;
+  const { s, log } = ctx;
   const label = `${intent.side} ${intent.symbol} (leg ${intent.leg}; ${intent.why})`;
   const session = marketSession(sessionNow());
   if (session === "closed") {
@@ -290,11 +288,6 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     pending.push({ id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, intent, herPrice, herFillAt, createdAt: Date.now(), expiresAt: Date.now() + PENDING_TTL_MS });
     await savePending(pending);
     log.add(`Waiting for approval (5 min): ${label}${intent.shares ? `, ${intent.shares} sh` : ""}`, "trade");
-    return false;
-  }
-  // The daily limit only stops new positions: a close always goes through, so a position is never left stranded.
-  if (!ctx.force && intent.open && (await ordersToday()) >= c.maxOrdersPerDay) {
-    log.add(`Daily order limit (${c.maxOrdersPerDay}) reached: not opening ${label} (closes still go through)`, "warn");
     return false;
   }
   let acct: TradingAccount;
@@ -400,7 +393,7 @@ async function cancelMirrorOrders(acct: TradingAccount, symbols: string[], log: 
 
 /**
  * Sell what the mirror holds in the authorized tickers (or, with all, every long share of them in Schwab), after
- * cancelling the mirror's open orders. Only authorized tickers are ever touched. Not held back by the daily cap.
+ * cancelling the mirror's open orders. Only authorized tickers are ever touched.
  */
 async function flattenCore(c: MirrorConfig, s: MirrorState, log: Logger, mode: MirrorMode, all: boolean, why: string): Promise<{ sold: number; failed: number }> {
   const u = universeOf(s);
@@ -436,7 +429,7 @@ async function flattenCore(c: MirrorConfig, s: MirrorState, log: Logger, mode: M
     const [sym, side] = key.split("|");
     const short = side === "short";
     const intent: Intent = { leg: `${sym}*flatten`, side: short ? "BUY_TO_COVER" : "SELL", open: false, short, symbol: sym, shares, herShares: 0, herSymbol: sym, why };
-    const ok = await execute({ c, sizing: sizingOf(s, c), s, log, mode, force: true }, intent, null, mode);
+    const ok = await execute({ c, sizing: sizingOf(s, c), s, log, mode }, intent, null, mode);
     if (ok) {
       sold++;
       for (const leg of byMirror.get(key)?.legs ?? []) s.legs[leg] = 0;
@@ -880,7 +873,6 @@ export interface MirrorView {
   log: LogLine[];
   lastPollAt: number | null;
   ordersToday: number;
-  maxOrdersPerDay: number | null;
   session: string;
   liveSwitch: boolean;
   health: { listener: Health; cron: Health; alpaca: Health; schwab: Health };
@@ -971,7 +963,7 @@ export async function mirrorView(): Promise<MirrorView> {
     opposite: u.opposite,
     cutoff: s.cutoff,
     cutoffActive: pastCutoff(sessionNow(), s.cutoff),
-    caps: !z || !c ? "—" : `max $${z.maxOrderDollars}/order · $${z.maxPositionDollars} per ticker · ${c.maxOrdersPerDay} opening orders/day (closes always allowed)`,
+    caps: !z || !c ? "—" : `max $${z.maxOrderDollars}/order · $${z.maxPositionDollars} per ticker`,
     her: s.her,
     herDetail,
     herLive,
@@ -984,7 +976,6 @@ export async function mirrorView(): Promise<MirrorView> {
     log: (await loadLog()).slice(0, 100),
     lastPollAt: s.lastPollAt,
     ordersToday: await ordersToday(),
-    maxOrdersPerDay: c?.maxOrdersPerDay ?? null,
     session: marketSession(sessionNow()),
     liveSwitch: process.env.STOCK_LIVE_TRADING === "on",
   };

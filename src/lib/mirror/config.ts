@@ -13,7 +13,6 @@ export interface MirrorConfig {
   alpacaKeyId: string;
   alpacaSecret: string;
   sizing: SizingConfig;
-  maxOrdersPerDay: number;
 }
 
 export class MirrorConfigError extends Error {}
@@ -55,7 +54,6 @@ export function mirrorConfig(): MirrorConfig {
       maxOrderDollars: num("MAX_ORDER_DOLLARS", 1000, { min: 0 }),
       maxPositionDollars: num("MAX_POSITION_DOLLARS", 5000, { min: 0 }),
     },
-    maxOrdersPerDay: num("MAX_ORDERS_PER_DAY", 20, { int: true, min: 0 }),
   };
 }
 
