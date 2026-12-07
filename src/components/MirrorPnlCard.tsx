@@ -45,7 +45,7 @@ export function MirrorPnlCard() {
   if (!d) return <div className="text-sm text-muted">Loading P/L…</div>;
 
   const kindNote = d.kind === "dry" ? "dry-run trades" : "live trades";
-  const myMarks = d.mine.trades.map((t) => ({ t: t.at, y: at(d.mine.curve, t.at), buy: t.side === "BUY", text: `${t.side} ${t.shares} ${t.symbol} @ ${t.price}` }));
+  const myMarks = d.mine.trades.map((t) => ({ t: t.at, y: at(d.mine.curve, t.at), buy: t.side === "BUY", text: `${(t.instruction ?? t.side).replace(/_/g, " ")} ${t.shares} ${t.symbol} @ ${t.price}` }));
   const herMarks = d.her.fills.map((f) => ({ t: f.at, y: at(d.her.curve, f.at), buy: f.side.toLowerCase() !== "sell", text: `${f.side} ${f.qty} ${f.symbol} @ ${f.price}` }));
   const diff = (a: number | null, b: number | null) => (a === null || b === null ? null : Math.round((a - b) * 100) / 100);
   const lagTotal = d.mine.trades.reduce((n, t) => n + (t.diff.lagCost ?? 0), 0);
@@ -130,7 +130,7 @@ export function MirrorPnlCard() {
                     )}
                   </td>
                   <td className="py-1 pr-2">
-                    <span className="text-muted">{timeET(t.at)}</span> <span className={t.side === "BUY" ? "text-gain" : "text-loss"}>{t.side} {t.shares} {t.symbol} @ {t.price}</span>
+                    <span className="text-muted">{timeET(t.at)}</span> <span className={t.side === "BUY" ? "text-gain" : "text-loss"}>{(t.instruction ?? t.side).replace(/_/g, " ")} {t.shares} {t.symbol} @ {t.price}</span>
                   </td>
                   <td className="py-1 pr-2 text-right">{t.diff.delaySec === null ? "—" : `${t.diff.delaySec}s`}</td>
                   <td className="py-1 pr-2 text-right">{t.diff.herMovePct === null ? "—" : `${t.diff.herMovePct > 0 ? "+" : ""}${t.diff.herMovePct}%`}</td>

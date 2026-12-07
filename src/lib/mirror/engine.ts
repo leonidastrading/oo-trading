@@ -16,7 +16,8 @@ import {
   emptyLegs,
   legHer,
   legKeys,
-  legSymbol,
+  isBuyish,
+  legTarget,
   marketSession,
   mirrorOrder,
   parseHHMM,
@@ -158,15 +159,16 @@ const universeOf = (s: MirrorState): Universe => {
   }
 };
 /** Symbols the mirror still holds shares of (from its legs), with the legs behind each. */
-function heldBySymbol(s: MirrorState, u: Universe): Map<string, { shares: number; legs: string[] }> {
-  const m = new Map<string, { shares: number; legs: string[] }>();
+function heldBySymbol(s: MirrorState, u: Universe): Map<string, { symbol: string; short: boolean; shares: number; legs: string[] }> {
+  const m = new Map<string, { symbol: string; short: boolean; shares: number; legs: string[] }>();
   for (const [leg, n] of Object.entries(s.legs)) {
     if (!(n > 0)) continue;
-    const sym = legSymbol(leg, s.direction, u) ?? legHer(leg);
-    const e = m.get(sym) ?? { shares: 0, legs: [] };
+    const t = legTarget(leg, s.direction, u);
+    const key = `${t.symbol}|${t.short ? "short" : "long"}`;
+    const e = m.get(key) ?? { symbol: t.symbol, short: t.short, shares: 0, legs: [] };
     e.shares += n;
     e.legs.push(leg);
-    m.set(sym, e);
+    m.set(key, e);
   }
   return m;
 }
@@ -292,11 +294,15 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
   let ask = 0;
   let held = 0;
   let herNow: number | null = null;
+  let shortable: boolean | null = null;
+  let htb: boolean | null = null;
   try {
     acct = await tradingAccount();
     const quotes = await stockQuotes([intent.symbol, intent.herSymbol]);
     const q = quotes[intent.symbol];
     herNow = quotes[intent.herSymbol]?.last ?? null;
+    shortable = q?.shortable ?? null;
+    htb = q?.hardToBorrow ?? null;
     bid = q?.bid ?? q?.last ?? 0;
     ask = q?.ask ?? q?.last ?? 0;
     held = await myHeld(acct, intent.symbol); // re-read my position right before the order
@@ -308,8 +314,19 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     return false;
   }
   let shares: number;
-  if (intent.side === "BUY") {
-    const z = sizeBuy(ctx.sizing, ask, intent.herShares, herPrice, held);
+  if (intent.open) {
+    // Never let an opening order net against the other side of my own position (a buy would cover my short,
+    // a short sale would sell my long).
+    if (mode !== "dry_run" && (intent.short ? held > 0 : held < 0)) {
+      log.add(`Skipped ${label}: you're ${held > 0 ? "long" : "short"} ${Math.abs(held)} ${intent.symbol} in Schwab, so this would ${intent.short ? "sell your long" : "cover your short"} instead`, "warn");
+      return false;
+    }
+    if (intent.short && shortable === false) {
+      log.add(`Skipped ${label}: Schwab says ${intent.symbol} can't be shorted`, "warn");
+      return false;
+    }
+    if (intent.short && htb) log.add(`${intent.symbol} is hard-to-borrow: Schwab may reject the short or charge a borrow fee`, "warn");
+    const z = sizeBuy(ctx.sizing, intent.short ? bid : ask, intent.herShares, herPrice, intent.short ? Math.max(-held, 0) : Math.max(held, 0));
     if (z.shares === 0) {
       log.add(`Skipped ${label}: ${z.why}`, "warn");
       return false;
@@ -317,11 +334,12 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     shares = z.shares;
     if (z.why) log.add(`${intent.symbol} size ${z.why}`);
   } else {
-    // A sell only closes shares the mirror opened (the leg), and never more than Schwab says I hold. In a dry
-    // run the legs are simulated, so only the leg limits it.
-    shares = mode === "dry_run" ? (intent.shares ?? 0) : Math.min(intent.shares ?? 0, Math.max(held, 0));
+    // A close only takes off shares the mirror opened (the leg), and never more than Schwab says I hold on that
+    // side. In a dry run the legs are simulated, so only the leg limits it.
+    const have = intent.short ? Math.max(-held, 0) : Math.max(held, 0);
+    shares = mode === "dry_run" ? (intent.shares ?? 0) : Math.min(intent.shares ?? 0, have);
     if (shares <= 0) {
-      log.add(`Skipped ${label}: Schwab shows ${held} ${intent.symbol} held`, "warn");
+      log.add(`Skipped ${label}: Schwab shows ${held} ${intent.symbol}`, "warn");
       return false;
     }
   }
@@ -343,9 +361,9 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     }
   }
   await countOrder();
-  const price = session === "regular" ? (intent.side === "BUY" ? ask : bid) : Number(order.price);
-  await recordTrade({ at: Date.now(), side: intent.side, symbol: intent.symbol, shares, price, dry: mode === "dry_run", leg: intent.leg, why: intent.why, orderId, herSymbol: intent.herSymbol, herShares: intent.herShares, herPrice, herFillAt, herNow });
-  if (/[+-]$/.test(intent.leg)) s.legs[intent.leg] = Math.max(0, (s.legs[intent.leg] ?? 0) + (intent.side === "BUY" ? shares : -shares));
+  const price = session === "regular" ? (isBuyish(intent.side) ? ask : bid) : Number(order.price);
+  await recordTrade({ at: Date.now(), side: isBuyish(intent.side) ? "BUY" : "SELL", instruction: intent.side, symbol: intent.symbol, shares, price, dry: mode === "dry_run", leg: intent.leg, why: intent.why, orderId, herSymbol: intent.herSymbol, herShares: intent.herShares, herPrice, herFillAt, herNow });
+  if (/[+-]$/.test(intent.leg)) s.legs[intent.leg] = Math.max(0, (s.legs[intent.leg] ?? 0) + (intent.open ? shares : -shares));
   return true;
 }
 
@@ -376,14 +394,22 @@ async function flattenCore(c: MirrorConfig, s: MirrorState, log: Logger, mode: M
   const u = universeOf(s);
   const real = mode !== "dry_run";
   const byMirror = heldBySymbol(s, u);
-  const targets = new Map<string, number>(); // symbol -> shares to sell
-  for (const [sym, e] of byMirror) if (u.symbols.includes(sym)) targets.set(sym, e.shares);
-  for (const [sym] of byMirror) if (!u.symbols.includes(sym)) log.add(`${sym} isn't an authorized ticker any more: not touched`, "warn");
+  // key "SYM|long" / "SYM|short" -> shares to close
+  const targets = new Map<string, number>();
+  for (const [key, e] of byMirror) {
+    if (u.symbols.includes(e.symbol)) targets.set(key, e.shares);
+    else log.add(`${e.symbol} isn't an authorized ticker any more: not touched`, "warn");
+  }
   if (real) {
     try {
       const acct = await tradingAccount();
       await cancelMirrorOrders(acct, u.symbols, log);
-      if (all) for (const h of await heldStocks(acct, true)) if (u.symbols.includes(h.symbol) && h.qty > 0) targets.set(h.symbol, Math.max(targets.get(h.symbol) ?? 0, h.qty));
+      if (all)
+        for (const h of await heldStocks(acct, true)) {
+          if (!u.symbols.includes(h.symbol) || !h.qty) continue;
+          const key = `${h.symbol}|${h.qty > 0 ? "long" : "short"}`;
+          targets.set(key, Math.max(targets.get(key) ?? 0, Math.abs(h.qty)));
+        }
     } catch (e) {
       log.add(`Flatten: Schwab error ${(e as Error).message}`, "error");
     }
@@ -394,12 +420,14 @@ async function flattenCore(c: MirrorConfig, s: MirrorState, log: Logger, mode: M
   }
   let sold = 0;
   let failed = 0;
-  for (const [sym, shares] of targets) {
-    const intent: Intent = { leg: `${sym}*flatten`, side: "SELL", symbol: sym, shares, herShares: 0, herSymbol: sym, why };
+  for (const [key, shares] of targets) {
+    const [sym, side] = key.split("|");
+    const short = side === "short";
+    const intent: Intent = { leg: `${sym}*flatten`, side: short ? "BUY_TO_COVER" : "SELL", open: false, short, symbol: sym, shares, herShares: 0, herSymbol: sym, why };
     const ok = await execute({ c, sizing: sizingOf(s, c), s, log, mode, force: true }, intent, null, mode);
     if (ok) {
       sold++;
-      for (const leg of byMirror.get(sym)?.legs ?? []) s.legs[leg] = 0;
+      for (const leg of byMirror.get(key)?.legs ?? []) s.legs[leg] = 0;
     } else failed++;
   }
   return { sold, failed };
@@ -473,8 +501,8 @@ export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ 
           const f = await flattenCore(c, s, log, mode === "dry_run" ? "dry_run" : "auto", false, `Daily cutoff ${s.cutoff} ET: closing the mirror's positions`);
           log.add(`Daily cutoff ${s.cutoff} ET: ${f.sold} symbol(s) closed${f.failed ? `, ${f.failed} failed (check Schwab)` : ""}; no new positions until tomorrow`, f.failed ? "error" : "warn");
         }
-        for (const i of intents.filter((x) => x.side === "BUY")) log.add(`After the ${s.cutoff} ET cutoff: not opening ${i.symbol} (${i.why})`, "warn");
-        intents = intents.filter((x) => x.side !== "BUY");
+        for (const i of intents.filter((x) => x.open)) log.add(`After the ${s.cutoff} ET cutoff: not opening ${i.symbol} (${i.why})`, "warn");
+        intents = intents.filter((x) => !x.open);
       }
       const ctx: Ctx = { c, sizing: sizingOf(s, c), s, log, mode };
       for (const i of intents) {
@@ -524,14 +552,14 @@ export async function flattenAll(all: boolean): Promise<{ ok: boolean; error?: s
       s.lastStatus = null;
       await savePending([]);
       await saveState(s);
-      log.add(`FLATTEN by you: paused, then selling ${all ? "every share of the authorized tickers" : "the mirror's shares"} (${universeOf(s).entries.join(", ")})`, "warn");
+      log.add(`FLATTEN by you: paused, then closing ${all ? "every position in the authorized tickers" : "the mirror's positions"} (${universeOf(s).entries.join(", ")})`, "warn");
       const mode = modeOf(s, c) === "dry_run" ? "dry_run" : "auto";
       if (marketSession(sessionNow()) === "closed") {
         log.add("Market closed: nothing could be sold now. The mirror stays paused; flatten again when the market opens (7:00 am ET pre-market).", "error");
         return { ok: false, error: "Market closed: paused, but nothing sold. Flatten again from 7:00 am ET." };
       }
       const f = await flattenCore(c, s, log, mode, all, "Flatten");
-      log.add(`Flatten done: ${f.sold} symbol(s) sold${f.failed ? `, ${f.failed} failed: check Schwab now` : ""}. Still paused.`, f.failed ? "error" : "warn");
+      log.add(`Flatten done: ${f.sold} symbol(s) closed${f.failed ? `, ${f.failed} failed: check Schwab now` : ""}. Still paused.`, f.failed ? "error" : "warn");
       return { ok: f.failed === 0, sold: f.sold, failed: f.failed, error: f.failed ? `${f.failed} sell(s) failed: check Schwab` : undefined };
     } catch (e) {
       log.add(`Flatten failed: ${(e as Error).message}`, "error");
@@ -559,9 +587,10 @@ export async function setTickers(raw: unknown): Promise<{ ok: boolean; error?: s
     const old = universeOf(s);
     for (const [leg, n] of Object.entries(s.legs)) {
       if (!(n > 0)) continue;
-      const before = legSymbol(leg, s.direction, old);
-      const after = next.symbols.includes(legHer(leg)) ? legSymbol(leg, s.direction, next) : null;
-      if (before !== after) return { ok: false, error: `The mirror still holds ${n} ${before ?? legHer(leg)} for ${leg}: flatten it or correct the count to 0 first` };
+      const before = legTarget(leg, s.direction, old);
+      const after = next.symbols.includes(legHer(leg)) ? legTarget(leg, s.direction, next) : null;
+      if (!after || before.symbol !== after.symbol || before.short !== after.short)
+        return { ok: false, error: `The mirror still holds ${n} ${before.symbol}${before.short ? " short" : ""} for ${leg}: flatten it or correct the count to 0 first` };
     }
     s.tickers = next.entries;
     if (s.her) for (const k of Object.keys(s.her)) if (!next.symbols.includes(k)) delete s.her[k];

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { MirrorView } from "@/lib/mirror/engine";
-import { legSymbol, type Universe } from "@/lib/mirror/logic";
+import { legTarget, type Universe } from "@/lib/mirror/logic";
 import { MirrorPnlCard } from "./MirrorPnlCard";
 import { formatDateTimeET } from "@/lib/time";
 import { usePref } from "./usePref";
@@ -83,9 +83,9 @@ export function MirrorPanel() {
   };
   const flatten = () => {
     if (!v) return;
-    const what = flattenEverything ? `EVERY share you hold of ${v.symbols.join(", ")}` : `the shares the mirror bought in ${v.symbols.join(", ")}`;
+    const what = flattenEverything ? `EVERY position you hold in ${v.symbols.join(", ")} (longs sold, shorts covered)` : `the mirror's positions in ${v.symbols.join(", ")} (longs sold, shorts covered)`;
     const real = v.mode !== "dry_run";
-    if (!confirm(`FLATTEN${real ? "" : " (dry run: simulated)"}\n\n1. Pause the mirror (nothing new is watched or placed)\n2. Cancel the mirror's open orders\n3. Sell ${what}${real ? " in your Schwab account now" : ""}\n\nOnly authorized tickers are touched. Continue?`)) return;
+    if (!confirm(`FLATTEN${real ? "" : " (dry run: simulated)"}\n\n1. Pause the mirror (nothing new is watched or placed)\n2. Cancel the mirror's open orders\n3. Close ${what}${real ? " in your Schwab account now" : ""}\n\nOnly authorized tickers are touched. Continue?`)) return;
     void run({ action: "flatten", all: flattenEverything }, "Flattened and paused (see the log)");
   };
   const saveTickers = (list: string[], done: string) => void run({ action: "tickers", tickers: list }, done);
@@ -151,9 +151,9 @@ export function MirrorPanel() {
                 </button>
                 <label className="flex items-center gap-1 text-xs text-ink-2">
                   <input type="checkbox" checked={flattenEverything} onChange={(e) => setFlattenEverything(e.target.checked)} />
-                  also sell my own shares of these tickers (not just the mirror&apos;s)
+                  also close my own positions in these tickers (not just the mirror&apos;s)
                 </label>
-                <span className="text-xs text-muted">Kill switch: pauses, cancels the mirror&apos;s open orders, then sells. Only authorized tickers.</span>
+                <span className="text-xs text-muted">Kill switch: pauses, cancels the mirror&apos;s open orders, then sells longs and covers shorts. Only authorized tickers.</span>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -161,7 +161,7 @@ export function MirrorPanel() {
                 {v.tickers.map((t) => (
                   <span key={t} className="flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-sm">
                     {t}
-                    {!t.includes("/") && <span className="text-xs text-muted">(copy only)</span>}
+                    {!t.includes("/") && <span className="text-xs text-muted">(shorts to invert)</span>}
                     <button
                       disabled={busy || v.tickers.length < 2}
                       title={v.tickers.length < 2 ? "Keep at least one (use Pause to stop)" : `Remove ${t}`}
@@ -194,7 +194,7 @@ export function MirrorPanel() {
                 >
                   Add
                 </button>
-                <span className="text-xs text-muted">a pair (A/B) can be copied or inverted; a single ticker can only be copied (her longs)</span>
+                <span className="text-xs text-muted">a pair (A/B) inverts by buying the other ticker; a single ticker inverts by shorting it (her long → I short, her short → I buy)</span>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -348,7 +348,7 @@ export function MirrorPanel() {
                 const u: Universe = { entries: v.tickers, symbols: v.symbols, opposite: v.opposite };
                 const her = v.herLive ?? v.her;
                 const legCell = (k: string) => {
-                  const sym = legSymbol(k, v.direction, u);
+                  const t = legTarget(k, v.direction, u);
                   return (
                     <td className="py-1 pr-2 text-right">
                       {legDraft ? (
@@ -356,7 +356,7 @@ export function MirrorPanel() {
                       ) : (
                         <b>{v.legs[k] ?? 0}</b>
                       )}{" "}
-                      <span className="text-xs text-muted">{sym ?? "—"}</span>
+                      <span className={`text-xs ${t.short ? "text-warn" : "text-muted"}`}>{t.short ? `${t.symbol} short` : t.symbol}</span>
                     </td>
                   );
                 };

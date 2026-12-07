@@ -5,8 +5,9 @@
 // TQQQ/SQQQ:
 //   her long TQQQ grows   -> BUY SQQQ (leg "TQQQ+")     her long TQQQ shrinks  -> SELL that fraction of leg TQQQ+
 //   her short TQQQ grows  -> BUY TQQQ (leg "TQQQ-")     her short TQQQ shrinks -> SELL that fraction of leg TQQQ-
-// Copy swaps the two: her long X -> BUY X, her short X -> BUY X's opposite. The mirror only ever buys, so a
-// ticker without an opposite (a single like AAPL) can only follow her longs in copy mode.
+// Copy swaps the two: her long X -> BUY X, her short X -> BUY X's opposite. A ticker entered alone (AAPL) has no
+// opposite, so the mirror shorts it instead: invert her long AAPL -> SELL_SHORT AAPL (closed with BUY_TO_COVER),
+// copy her short AAPL -> SELL_SHORT AAPL.
 import { etParts, isTradingDay } from "../time";
 
 /** The authorized tickers: each symbol, and its opposite for those entered as a pair ("TQQQ/SQQQ"). */
@@ -50,9 +51,17 @@ export type Positions = Record<string, number>;
 export type Legs = Record<LegKey, number>;
 export const emptyLegs = (): Legs => ({});
 
+/** Schwab equity instructions the mirror uses. */
+export type Instruction = "BUY" | "SELL" | "SELL_SHORT" | "BUY_TO_COVER";
+export const isBuyish = (i: Instruction) => i === "BUY" || i === "BUY_TO_COVER";
+
 export interface Intent {
   leg: LegKey;
-  side: "BUY" | "SELL";
+  side: Instruction;
+  /** true = adds to the leg (BUY / SELL_SHORT); false = takes off it (SELL / BUY_TO_COVER). */
+  open: boolean;
+  /** The leg is a short position in my account. */
+  short: boolean;
   /** What the mirror trades. */
   symbol: string;
   /** SELL: shares to sell (from the leg). BUY: null, sized later from the settings and a quote. */
@@ -76,14 +85,18 @@ export interface DiffResult {
 export type Direction = "invert" | "copy";
 
 /**
- * The symbol a leg trades, or null when it would need an opposite the ticker doesn't have. Invert: her long ->
- * the opposite, her short -> the same. Copy: her long -> the same, her short -> the opposite.
+ * What a leg holds in my account. Invert: her long -> the opposite, her short -> the same. Copy: her long -> the
+ * same, her short -> the opposite. "The opposite" is the pair's other ticker, or a short of the same ticker
+ * when it has no pair.
  */
-export function legSymbol(leg: LegKey, dir: Direction, u: Universe): string | null {
+export function legTarget(leg: LegKey, dir: Direction, u: Universe): { symbol: string; short: boolean } {
   const her = legHer(leg);
   const long = leg.endsWith("+");
-  return long === (dir === "invert") ? (u.opposite[her] ?? null) : her;
+  if (long !== (dir === "invert")) return { symbol: her, short: false };
+  const opp = u.opposite[her];
+  return opp ? { symbol: opp, short: false } : { symbol: her, short: true };
 }
+export const legSymbol = (leg: LegKey, dir: Direction, u: Universe): string => legTarget(leg, dir, u).symbol;
 
 /** Shares to sell when her side shrinks from prev to now: the same fraction of the leg (all of it at 0). */
 export function sellShares(legShares: number, prev: number, now: number): number {
@@ -115,15 +128,14 @@ export function diffPositions(prev: Positions | null, now: Positions, legs: Legs
       const is = dir === "+" ? Math.max(n, 0) : Math.max(-n, 0);
       if (was === is) continue;
       const leg = `${s}${dir}`;
-      const symbol = legSymbol(leg, direction, u);
+      const { symbol, short } = legTarget(leg, direction, u);
       const what = dir === "+" ? "long" : "short";
       const why = `her ${what} ${s} ${was} → ${is}`;
       if (is > was) {
-        if (!symbol) notes.push(`${why}: no opposite ticker for ${s} (add it as a pair to ${direction} this), nothing bought`);
-        else buys.push({ leg, side: "BUY", symbol, shares: null, herShares: is - was, herSymbol: s, why });
+        buys.push({ leg, side: short ? "SELL_SHORT" : "BUY", open: true, short, symbol, shares: null, herShares: is - was, herSymbol: s, why });
       } else {
         const sh = sellShares(legs[leg] ?? 0, was, is);
-        if (sh > 0 && symbol) sells.push({ leg, side: "SELL", symbol, shares: sh, herShares: was - is, herSymbol: s, why });
+        if (sh > 0) sells.push({ leg, side: short ? "BUY_TO_COVER" : "SELL", open: false, short, symbol, shares: sh, herShares: was - is, herSymbol: s, why });
         else notes.push(`${why}: leg ${leg} holds ${legs[leg] ?? 0} sh, nothing to sell`);
       }
     }
@@ -192,13 +204,13 @@ export function marketSession(now: number): Session {
 export const DEFAULT_EXT_LIMIT_PCT = 0.2;
 
 /** Extended-hours limit: BUY at ask × (1 + pct%), SELL at bid × (1 − pct%), rounded to cents. */
-export function limitPrice(side: "BUY" | "SELL", bid: number, ask: number, pct = DEFAULT_EXT_LIMIT_PCT): number {
+export function limitPrice(side: Instruction, bid: number, ask: number, pct = DEFAULT_EXT_LIMIT_PCT): number {
   const f = pct / 100;
-  return Math.round((side === "BUY" ? ask * (1 + f) : bid * (1 - f)) * 100) / 100;
+  return Math.round((isBuyish(side) ? ask * (1 + f) : bid * (1 - f)) * 100) / 100;
 }
 
 /** The Schwab order body for one mirror trade. */
-export function mirrorOrder(side: "BUY" | "SELL", symbol: string, shares: number, session: Exclude<Session, "closed">, bid: number, ask: number, pct = DEFAULT_EXT_LIMIT_PCT) {
+export function mirrorOrder(side: Instruction, symbol: string, shares: number, session: Exclude<Session, "closed">, bid: number, ask: number, pct = DEFAULT_EXT_LIMIT_PCT) {
   const leg = [{ instruction: side, quantity: shares, instrument: { symbol, assetType: "EQUITY" } }];
   return session === "regular"
     ? { orderType: "MARKET", session: "NORMAL", duration: "DAY", orderStrategyType: "SINGLE", orderLegCollection: leg }
@@ -225,7 +237,10 @@ export function parseAlpacaPositions(rows: { symbol?: string; qty?: string | num
 
 export interface MirrorTrade {
   at: number;
+  /** Economic side (a short sale is a SELL, a cover a BUY), which is what the P/L needs. */
   side: "BUY" | "SELL";
+  /** The Schwab instruction sent (older trades: missing = side). */
+  instruction?: Instruction;
   symbol: string;
   shares: number;
   /** Fill price estimate: the ask (buy) / bid (sell) when sent, or the limit price in extended hours. */

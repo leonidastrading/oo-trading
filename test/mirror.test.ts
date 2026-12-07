@@ -200,14 +200,20 @@ describe("authorized tickers", () => {
     expect(() => parseUniverse(["A/B/C"])).toThrow();
     expect(() => parseUniverse(["$$$"])).toThrow(/valid/);
   });
-  it("a single only follows her longs in copy; invert or her shorts need a pair", () => {
+  it("a single ticker inverts (and copies her shorts) by shorting it", () => {
     const u = parseUniverse(["AAPL"]);
-    const copy = diffPositions({ AAPL: 0 }, { AAPL: 10 }, {}, "copy", u);
-    expect(copy.intents[0]).toMatchObject({ side: "BUY", symbol: "AAPL" });
-    const inv = diffPositions({ AAPL: 0 }, { AAPL: 10 }, {}, "invert", u);
-    expect(inv.intents).toEqual([]);
-    expect(inv.notes[0]).toMatch(/no opposite/);
-    expect(diffPositions({ AAPL: 0 }, { AAPL: -10 }, {}, "copy", u).intents).toEqual([]);
+    expect(diffPositions({ AAPL: 0 }, { AAPL: 10 }, {}, "copy", u).intents[0]).toMatchObject({ side: "BUY", open: true, short: false, symbol: "AAPL" });
+    expect(diffPositions({ AAPL: 0 }, { AAPL: 10 }, {}, "invert", u).intents[0]).toMatchObject({ side: "SELL_SHORT", open: true, short: true, symbol: "AAPL", leg: "AAPL+" });
+    expect(diffPositions({ AAPL: 10 }, { AAPL: 5 }, { "AAPL+": 4 }, "invert", u).intents[0]).toMatchObject({ side: "BUY_TO_COVER", open: false, short: true, shares: 2 });
+    expect(diffPositions({ AAPL: 0 }, { AAPL: -10 }, {}, "invert", u).intents[0]).toMatchObject({ side: "BUY", short: false });
+    expect(diffPositions({ AAPL: 0 }, { AAPL: -10 }, {}, "copy", u).intents[0]).toMatchObject({ side: "SELL_SHORT", short: true });
+    // a pair never shorts
+    expect(diffPositions({ TQQQ: 0, SQQQ: 0 }, { TQQQ: 10, SQQQ: 0 }, {}, "invert", U).intents[0]).toMatchObject({ side: "BUY", symbol: "SQQQ", short: false });
+  });
+  it("short legs price like buys/sells", () => {
+    expect(limitPrice("BUY_TO_COVER", 99.9, 100, 0.2)).toBe(100.2);
+    expect(limitPrice("SELL_SHORT", 100, 100.1, 0.2)).toBe(99.8);
+    expect(mirrorOrder("SELL_SHORT", "AAPL", 3, "regular", 100, 100.1).orderLegCollection[0]).toMatchObject({ instruction: "SELL_SHORT", quantity: 3 });
   });
   it("only watches authorized symbols", () => {
     const u = parseUniverse(["SOXL/SOXS"]);
