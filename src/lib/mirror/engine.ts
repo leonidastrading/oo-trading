@@ -38,8 +38,8 @@ import {
   addsFor,
   type HerFill,
   type OrderTrack,
-  strandedLegs,
   proportionalStep,
+  legShouldHold,
   type LegEntry,
 } from "./logic";
 
@@ -93,6 +93,8 @@ export interface MirrorState {
   herOrders: Record<string, OrderTrack>;
   /** Per leg, the entry it was opened at (proportional sizing). */
   legEntry: Record<string, LegEntry>;
+  /** Per leg: don't retry a failed catch-up order before this time (ms). */
+  legRetryAt: Record<string, number>;
 }
 
 export type SizingChoice = { mode: "shares"; shares: number } | { mode: "multiplier"; multiplier: number };
@@ -113,7 +115,7 @@ export interface LogLine {
 }
 
 const store = () => kv();
-const fresh = (): MirrorState => ({ her: null, legs: emptyLegs(), cursor: null, seenFills: [], lastFillPrice: {}, lastFillAt: {}, mode: null, lastPollAt: null, lastStatus: null, schwabError: null, direction: "invert", paused: false, sizing: null, extLimitPct: null, tickers: null, cutoff: null, cutoffDoneOn: null, herOrders: {}, legEntry: {} });
+const fresh = (): MirrorState => ({ her: null, legs: emptyLegs(), cursor: null, seenFills: [], lastFillPrice: {}, lastFillAt: {}, mode: null, lastPollAt: null, lastStatus: null, schwabError: null, direction: "invert", paused: false, sizing: null, extLimitPct: null, tickers: null, cutoff: null, cutoffDoneOn: null, herOrders: {}, legEntry: {}, legRetryAt: {} });
 
 async function loadState(): Promise<MirrorState> {
   const s = await store().get<MirrorState | string>(K.state);
@@ -252,10 +254,13 @@ async function loadCurve(date: string): Promise<CurvePoint[]> {
 }
 
 /** Each poll while the market is open: one P/L point for today's curve, and today's total for the week. */
-async function samplePnl(): Promise<void> {
+/** One P/L point; `throttle` (the frequent position checks) adds at most one a minute. */
+async function samplePnl(throttle = false): Promise<void> {
   if (marketSession(sessionNow()) === "closed") return;
-  const trades = await loadTrades();
   const { date, dayStart } = etBounds();
+  const curve = await loadCurve(date);
+  if (throttle && curve.length && Date.now() - curve[curve.length - 1].t < 55_000) return;
+  const trades = await loadTrades();
   const traded = [...new Set(trades.map((t) => t.symbol))];
   const open = traded.some((sym) => trades.filter((t) => t.symbol === sym).reduce((n, t) => n + (t.side === "BUY" ? t.shares : -t.shares), 0) !== 0);
   if (!open && !trades.some((t) => t.at >= dayStart)) return;
@@ -265,7 +270,6 @@ async function samplePnl(): Promise<void> {
     dry: pnlSince(trades.filter((t) => t.dry), dayStart, last, prev),
     live: pnlSince(trades.filter((t) => !t.dry), dayStart, last, prev),
   };
-  const curve = await loadCurve(date);
   await store().set(K.curve(date), JSON.stringify([...curve, point].slice(-1500)), { px: 8 * 86_400_000 });
   await store().hset(K.daily("dry"), date, point.dry);
   await store().hset(K.daily("live"), date, point.live);
@@ -451,8 +455,111 @@ async function flattenCore(c: MirrorConfig, s: MirrorState, log: Logger, mode: M
 }
 
 
+/**
+ * Live, regular hours: if Schwab holds fewer shares than the mirror counts on a side (an order that was
+ * rejected or never filled, or shares sold by hand), lower the count to what is there so the check buys the
+ * rest back. Symbols the mirror traded in the last 2 minutes are left alone (fills and Schwab's position can lag).
+ * Extra shares in Schwab are yours and are never touched.
+ */
+async function verifyWithSchwab(s: MirrorState, log: Logger, u: Universe): Promise<void> {
+  const counted = heldBySymbol(s, u);
+  if (!counted.size) return;
+  const acct = await tradingAccount();
+  const held = await heldStocks(acct);
+  const since = Date.now() - 120_000;
+  const recent = new Set((await loadTrades()).filter((t) => !t.dry && t.at >= since).map((t) => t.symbol));
+  for (const [, e] of counted) {
+    if (recent.has(e.symbol)) continue;
+    const q = held.find((h) => h.symbol === e.symbol)?.qty ?? 0;
+    const have = e.short ? Math.max(-q, 0) : Math.max(q, 0);
+    if (have >= e.shares) continue;
+    let missing = e.shares - have;
+    for (const leg of e.legs) {
+      const cut = Math.min(missing, s.legs[leg] ?? 0);
+      s.legs[leg] = (s.legs[leg] ?? 0) - cut;
+      missing -= cut;
+    }
+    log.add(`Schwab shows ${have} ${e.symbol}${e.short ? " short" : ""} but the mirror counted ${e.shares}: count set to ${have}, the check will make up the difference`, "warn");
+  }
+}
+
+/** The every-poll check: trade each leg to what her current position says it should hold. */
+async function reconcile(ctx: Ctx, positions: Positions, prices: Record<string, number>, u: Universe, touched: Set<string>, proportional: boolean, withSchwab: boolean): Promise<void> {
+  const { s, log, mode } = ctx;
+  s.legRetryAt ??= {};
+  // Against Schwab's actual shares: on the minute polls and fill-triggered ones, not every few seconds.
+  if (withSchwab && mode !== "dry_run" && marketSession(sessionNow()) === "regular") {
+    try {
+      await verifyWithSchwab(s, log, u);
+    } catch (e) {
+      // Shown in the health strip; not logged every few seconds.
+      s.schwabError = isAuthError(e) ? "Schwab login expired: reconnect on the Settings page" : (e as Error).message;
+    }
+  }
+  const noOpens = pastCutoff(sessionNow(), s.cutoff);
+  const queued = mode === "approve" ? new Set((await loadPending()).map((p) => p.intent.leg)) : new Set<string>();
+  for (const leg of legKeys(u)) {
+    if (touched.has(leg) || queued.has(leg) || (s.legRetryAt[leg] ?? 0) > Date.now()) continue;
+    const her = legHer(leg);
+    const held = s.legs[leg] ?? 0;
+    const want = legShouldHold(leg, positions[her] ?? 0, held, s.legEntry[leg], proportional);
+    if (want.bootstrap) s.legEntry[leg] = want.bootstrap;
+    if (want.target === null || want.target === held) continue;
+    const { symbol, short } = legTarget(leg, s.direction, u);
+    const what = leg.endsWith("+") ? "long" : "short";
+    const base = { leg, short, symbol, herShares: want.herSide, herSymbol: her, was: want.herSide, is: want.herSide };
+    let intent: Intent;
+    if (want.target === "open") {
+      // In approve mode only closes are caught up (an open you rejected isn't asked again every minute).
+      if (noOpens || mode === "approve") continue;
+      intent = { ...base, side: short ? "SELL_SHORT" : "BUY", open: true, shares: null, adds: 1, entry: { order: null, herLot: want.herSide }, why: `check: her ${what} ${her} is ${want.herSide}, you have none` };
+    } else if (want.target > held) {
+      if (noOpens || mode === "approve") continue;
+      intent = { ...base, side: short ? "SELL_SHORT" : "BUY", open: true, shares: null, fixedShares: want.target - held, adds: 1, why: `check: her ${what} ${her} is ${want.herSide}, you should hold ${want.target} (have ${held})` };
+    } else {
+      intent = { ...base, side: short ? "BUY_TO_COVER" : "SELL", open: false, shares: held - want.target, why: `check: her ${what} ${her} is ${want.herSide}, you should hold ${want.target} (have ${held})` };
+    }
+    const ok = await execute(ctx, intent, prices[her] ?? null, mode, null);
+    if (!ok && mode !== "approve") s.legRetryAt[leg] = Date.now() + 60_000;
+  }
+}
+
+/**
+ * Cheap test for the frequent checks (one store read + her positions): true when her positions are what the
+ * last poll saw and every leg already holds what they say it should (or is waiting out a retry).
+ */
+async function inStep(): Promise<boolean> {
+  const s = await loadState();
+  if (s.paused || !s.her) return true;
+  const c = mirrorConfig();
+  if (!c.enabled) return true;
+  const u = universeOf(s);
+  const { positions } = await herPositions(c, u.symbols);
+  if (u.symbols.some((sym) => (positions[sym] ?? 0) !== (s.her?.[sym] ?? 0))) return false;
+  const sizing = sizingOf(s, c);
+  const proportional = sizing.mode === "shares" || sizing.mode === "fixed_dollars";
+  // Buys the check wouldn't place anyway (after the cutoff, or in approve mode) don't count as out of step.
+  const noBuys = pastCutoff(sessionNow(), s.cutoff) || modeOf(s, c) === "approve";
+  return legKeys(u).every((leg) => {
+    if ((s.legRetryAt?.[leg] ?? 0) > Date.now()) return true;
+    const held = s.legs[leg] ?? 0;
+    const w = legShouldHold(leg, positions[legHer(leg)] ?? 0, held, s.legEntry?.[leg], proportional);
+    if (w.target === null || w.target === held) return true;
+    return noBuys && (w.target === "open" || w.target > held);
+  });
+}
+
 /** One poll: read her account, diff it, act on the changes. Called by the cron every minute. */
-export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ ok: boolean; busy?: boolean; paused?: boolean; error?: string; intents?: number }> {
+export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): Promise<{ ok: boolean; busy?: boolean; paused?: boolean; error?: string; intents?: number }> {
+  // The listener's frequent checks: only while orders can be placed, and a full poll only when something differs.
+  if (source === "check") {
+    if (marketSession(sessionNow()) === "closed") return { ok: true, intents: 0 };
+    try {
+      if (await inStep()) return { ok: true, intents: 0 };
+    } catch {
+      // Couldn't tell: run the full poll, which reports the error.
+    }
+  }
   const r = await withMirrorLock(async () => {
     const log = new Logger();
     const s = await loadState();
@@ -563,6 +670,7 @@ export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ 
       }
       const ids = Object.keys(s.herOrders ?? {});
       if (ids.length > 200) for (const id of ids.slice(0, ids.length - 200)) delete s.herOrders[id];
+      const touched = new Set<string>(d.intents.map((i) => i.leg));
       for (const i of intents) {
         if (i.open && !proportional && i.adds === 0 && ctx.sizing.mode !== "multiplier" && ctx.sizing.mode !== "match") {
           log.add(`Another fill of her order already mirrored: no new ${i.symbol} (${i.why})`);
@@ -578,18 +686,13 @@ export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ 
         const fillPx = s.lastFillPrice[i.herSymbol];
         await execute(ctx, i, fillPx ?? prices[i.herSymbol] ?? null, mode, recent ? fillAt : null);
       }
-      // Catch up on any leg still holding shares while her side is flat (a close skipped earlier).
-      if (marketSession(sessionNow()) !== "closed") {
-        const queued = mode === "approve" ? new Set((await loadPending()).map((p) => p.intent.leg)) : new Set<string>();
-        for (const i of strandedLegs(positions, s.legs, s.direction, u)) {
-          if (queued.has(i.leg)) continue;
-          await execute(ctx, i, prices[i.herSymbol] ?? null, mode, null);
-        }
-      }
+      // Every poll: check each leg against what her position says it should hold, and make up any difference
+      // (a skipped or failed order, an order that never filled), so nothing stays skipped.
+      if (marketSession(sessionNow()) !== "closed") await reconcile(ctx, positions, prices, u, touched, proportional, source !== "check");
       s.her = { ...positions };
       for (const k of Object.keys(s.her)) if (!u.symbols.includes(k)) delete s.her[k];
       status(`Running: ${s.direction} her trades (${mode.replace("_", " ")})`, "info");
-      await samplePnl().catch((e) => log.add(`P/L sample skipped: ${(e as Error).message}`, "warn"));
+      await samplePnl(source === "check").catch((e) => log.add(`P/L sample skipped: ${(e as Error).message}`, "warn"));
       return { ok: true, intents: d.intents.length };
     } catch (e) {
       status(`Poll failed: ${(e as Error).message}`, "error");

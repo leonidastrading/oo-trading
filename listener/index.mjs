@@ -1,6 +1,7 @@
 // Mirror listener (runs on Railway, always on). It holds Alpaca's trade_updates stream open for her
 // paper account and, the moment a fill in an authorized ticker arrives, calls the dashboard's mirror poll, which reads
-// her positions, diffs them and sends my Schwab order. The once-a-minute Vercel cron stays as a backup.
+// her positions, diffs them and sends my Schwab order. Every 5 s it also asks for a position check. The
+// once-a-minute Vercel cron stays as a backup.
 //
 // Env: ALPACA_KEY_ID, ALPACA_SECRET_KEY, CRON_SECRET (required);
 //      ALPACA_STREAM_URL (default wss://paper-api.alpaca.markets/stream),
@@ -152,7 +153,26 @@ async function checkPaused() {
   }
 }
 
+// ---- Position check: every few seconds the dashboard compares each mirror position with hers and fixes any
+// difference (a skipped, failed or unfilled order). Skipped while paused or while a fill-triggered call runs.
+const CHECK_MS = Math.max(Number(env("MIRROR_CHECK_SECONDS", "5")) * 1000, 2000);
+let checking = false;
+async function positionCheck() {
+  if (paused || inFlight || checking) return;
+  checking = true;
+  try {
+    const res = await fetch(`${POLL}?source=check`, { method: "POST", headers: { Authorization: `Bearer ${CRON}` }, signal: AbortSignal.timeout(40_000) });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok && !body.busy) log(`position check → ${res.status}`, JSON.stringify(body));
+  } catch (e) {
+    log(`position check failed: ${e.message}`);
+  } finally {
+    checking = false;
+  }
+}
+
 log("mirror listener starting");
 await checkPaused();
 connect();
 setInterval(checkPaused, 60_000);
+setInterval(positionCheck, CHECK_MS);

@@ -4,6 +4,7 @@ import {
   parseUniverse,
   strandedLegs,
   proportionalStep,
+  legShouldHold,
   parseHHMM,
   pastCutoff,
   diffPositions,
@@ -322,5 +323,32 @@ describe("proportionalStep", () => {
   it("a partly filled second order waits for the next whole share", () => {
     expect(proportionalStep(1040, 1340, 1, e, ["B"])).toEqual({ kind: "trade", delta: 0, target: 1 });
     expect(proportionalStep(1340, 2080, 1, e, ["B"])).toEqual({ kind: "trade", delta: 1, target: 2 });
+  });
+});
+
+describe("legShouldHold", () => {
+  const e = { order: "A", herLot: 1040, mine: 1 };
+  it("flat her side means hold nothing", () => {
+    expect(legShouldHold("SQQQ+", 0, 2, e, true).target).toBe(0);
+    expect(legShouldHold("SQQQ-", 500, 2, e, true).target).toBe(0);
+  });
+  it("in proportion to her entry", () => {
+    expect(legShouldHold("SQQQ+", 2080, 1, e, true).target).toBe(2);
+    expect(legShouldHold("SQQQ+", 1820, 2, e, true).target).toBe(2);
+  });
+  it("opens when she holds a side the mirror doesn't", () => {
+    expect(legShouldHold("SQQQ+", 1040, 0, undefined, true).target).toBe("open");
+  });
+  it("takes an untracked leg as its own entry", () => {
+    const r = legShouldHold("SQQQ+", 2080, 3, undefined, true);
+    expect(r.target).toBe(3);
+    expect(r.bootstrap).toEqual({ order: null, herLot: 2080, mine: 3 });
+  });
+  it("short side counts her short", () => {
+    expect(legShouldHold("TQQQ-", -2080, 1, e, true).target).toBe(2);
+  });
+  it("no opinion for other sizing modes unless she's flat", () => {
+    expect(legShouldHold("SQQQ+", 2080, 1, e, false).target).toBeNull();
+    expect(legShouldHold("SQQQ+", 0, 1, e, false).target).toBe(0);
   });
 });

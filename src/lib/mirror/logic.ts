@@ -213,6 +213,27 @@ export function proportionalStep(was: number, is: number, held: number, entry: L
   return { kind: "trade", delta: target - held, target };
 }
 
+/**
+ * What a leg should hold right now, from her current position alone (the check that runs on every poll):
+ * 0 when her side is flat; with proportional sizing, round(her shares × my entry shares ÷ her entry lot), or
+ * "open" when she holds that side and the mirror has nothing yet. null = no opinion (other sizing modes).
+ * A leg holding shares without a recorded entry takes its current size as the entry (`bootstrap`).
+ */
+export function legShouldHold(
+  leg: LegKey,
+  herPos: number,
+  held: number,
+  entry: LegEntry | undefined,
+  proportional: boolean,
+): { herSide: number; target: number | "open" | null; bootstrap?: LegEntry } {
+  const herSide = leg.endsWith("+") ? Math.max(herPos, 0) : Math.max(-herPos, 0);
+  if (herSide === 0) return { herSide, target: 0 };
+  if (!proportional) return { herSide, target: null };
+  if (entry && held > 0) return { herSide, target: Math.max(Math.round((herSide * entry.mine) / entry.herLot), 0) };
+  if (held > 0) return { herSide, target: held, bootstrap: { order: null, herLot: herSide, mine: held } };
+  return { herSide, target: "open" };
+}
+
 // ---- Sizing ----
 
 export type SizingMode = "shares" | "multiplier" | "match" | "fixed_dollars";

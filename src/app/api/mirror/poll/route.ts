@@ -22,7 +22,8 @@ async function handle(req: NextRequest) {
     await listenerHeartbeat(req.nextUrl.searchParams.get("stream"), Number(req.nextUrl.searchParams.get("since")));
     return NextResponse.json({ ok: true, ...(await mirrorStatus()) });
   }
-  const r = await pollMirror(req.nextUrl.searchParams.get("source") === "stream" ? "stream" : "cron");
+  const src = req.nextUrl.searchParams.get("source");
+  const r = await pollMirror(src === "stream" ? "stream" : src === "check" ? "check" : "cron");
   return NextResponse.json(r, { status: r.ok || r.busy ? 200 : 500 });
 }
 

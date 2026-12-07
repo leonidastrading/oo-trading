@@ -13,3 +13,4 @@ It never places orders itself. All rules, sizing, modes and the kill switch stay
   - `CRON_SECRET`: the same as on Vercel.
   - Optional: `ALPACA_STREAM_URL` (default `wss://paper-api.alpaca.markets/stream`).
   - Optional: `MIRROR_POLL_URL` (default `https://oo-trading.vercel.app/api/mirror/poll`).
+  - Optional: `MIRROR_CHECK_SECONDS` (default 5): how often it asks the dashboard to check every mirror position against hers and fix any difference.
