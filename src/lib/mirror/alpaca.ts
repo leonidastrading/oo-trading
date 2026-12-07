@@ -84,6 +84,11 @@ async function mockAlpaca(path: string): Promise<unknown> {
     const ts = Array.from({ length: 30 }, (_, i) => now - (29 - i) * 300);
     return { timestamp: ts, equity: ts.map((_, i) => 100400 + i * 8), profit_loss: ts.map((_, i) => i * 8 - 20), base_value: 100400 };
   }
+  if (path.startsWith("/v2/account/activities/FILL")) {
+    const after = new URLSearchParams(path.split("?")[1]).get("after");
+    const all = ((await kv().get<AlpacaFill[]>("mirror:mock:fills")) ?? []) as AlpacaFill[];
+    return all.filter((f) => !after || f.transaction_time > after);
+  }
   if (path === "/v2/account") return { equity: "100650", last_equity: "100400" };
   return [];
 }

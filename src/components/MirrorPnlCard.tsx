@@ -14,11 +14,11 @@ const at = (curve: PnlPoint[], t: number) => {
   return v;
 };
 
-function Tile({ label, v, note }: { label: string; v: number | null; note?: string }) {
+function Tile({ label, v, note, cost }: { label: string; v: number | null; note?: string; cost?: boolean }) {
   return (
     <div className="rounded-lg bg-surface-2 p-2">
       <div className="text-xs uppercase tracking-wide text-muted">{label}</div>
-      <div className={`text-lg font-bold ${v === null ? "text-muted" : plClass(v)}`}>{v === null ? "—" : money(v, { sign: true })}</div>
+      <div className={`text-lg font-bold ${v === null ? "text-muted" : plClass(cost ? -v : v)}`}>{v === null ? "—" : money(v, { sign: true, cents: Math.abs(v) < 1000 })}</div>
       {note && <div className="text-xs text-muted">{note}</div>}
     </div>
   );
@@ -47,6 +47,10 @@ export function MirrorPnlCard() {
   const kindNote = d.kind === "dry" ? "dry-run trades" : "live trades";
   const myMarks = d.mine.trades.map((t) => ({ t: t.at, y: at(d.mine.curve, t.at), buy: t.side === "BUY", text: `${t.side} ${t.shares} ${t.symbol} @ ${t.price}` }));
   const herMarks = d.her.fills.map((f) => ({ t: f.at, y: at(d.her.curve, f.at), buy: f.side.toLowerCase() !== "sell", text: `${f.side} ${f.qty} ${f.symbol} @ ${f.price}` }));
+  const diff = (a: number | null, b: number | null) => (a === null || b === null ? null : Math.round((a - b) * 100) / 100);
+  const lagTotal = d.mine.trades.reduce((n, t) => n + (t.diff.lagCost ?? 0), 0);
+  const anyLag = d.mine.trades.some((t) => t.diff.lagCost !== null);
+  const anyEstimated = d.mine.trades.some((t) => t.diff.estimated);
   const hasChart = d.mine.curve.length > 1 || d.her.curve.length > 1;
   const triangle = (color: string) =>
     function Mark(p: { cx?: number; cy?: number; payload?: { buy: boolean } }) {
@@ -62,6 +66,12 @@ export function MirrorPnlCard() {
         <Tile label="Her this week" v={d.her.week} note="since Monday" />
         <Tile label="Me today" v={d.mine.today} note={`mirror ${kindNote}`} />
         <Tile label="Me this week" v={d.mine.week} note="since Monday" />
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <Tile label="Her TQQQ/SQQQ today" v={d.her.symbolsToday} note="just these two ETFs" />
+        <Tile label="Difference today" v={diff(d.mine.today, d.her.symbolsToday)} note="me − her TQQQ/SQQQ" />
+        <Tile label="Difference this week" v={diff(d.mine.week, d.her.week)} note="me − her whole account" />
+        <Tile label="Delay cost today" v={anyLag ? Math.round(lagTotal * 100) / 100 : null} cost note={`what her fill → my order delay cost${anyEstimated ? " (≈ partly estimated)" : ""}; − = it helped`} />
       </div>
       {d.her.error && <div className="text-xs text-loss">Her P/L: {d.her.error}</div>}
       {d.mine.error && <div className="text-xs text-loss">My P/L: {d.mine.error}</div>}
@@ -92,6 +102,50 @@ export function MirrorPnlCard() {
         </div>
       ) : (
         <div className="text-sm text-muted">No curve yet today: it fills in once a minute while the market is open and there are trades or positions.</div>
+      )}
+      {d.mine.trades.length > 0 && (
+        <div className="overflow-x-auto">
+          <div className="mb-1 text-xs font-semibold text-ink-2">Fills: hers vs mine</div>
+          <table className="w-full text-xs">
+            <thead className="text-left text-muted">
+              <tr>
+                <th className="py-1 pr-2 font-normal">Her fill</th>
+                <th className="py-1 pr-2 font-normal">My order</th>
+                <th className="py-1 pr-2 text-right font-normal">Delay</th>
+                <th className="py-1 pr-2 text-right font-normal">Her ETF moved</th>
+                <th className="py-1 pr-2 text-right font-normal">Price diff</th>
+                <th className="py-1 text-right font-normal">Delay cost</th>
+              </tr>
+            </thead>
+            <tbody>
+              {d.mine.trades.map((t, i) => (
+                <tr key={i} className="border-t border-border/50">
+                  <td className="py-1 pr-2">
+                    {t.herPrice ? (
+                      <>
+                        <span className="text-muted">{t.herFillAt ? timeET(t.herFillAt) : "—"}</span> {t.why} @ {t.herPrice}
+                      </>
+                    ) : (
+                      <span className="text-muted">not known</span>
+                    )}
+                  </td>
+                  <td className="py-1 pr-2">
+                    <span className="text-muted">{timeET(t.at)}</span> <span className={t.side === "BUY" ? "text-gain" : "text-loss"}>{t.side} {t.shares} {t.symbol} @ {t.price}</span>
+                  </td>
+                  <td className="py-1 pr-2 text-right">{t.diff.delaySec === null ? "—" : `${t.diff.delaySec}s`}</td>
+                  <td className="py-1 pr-2 text-right">{t.diff.herMovePct === null ? "—" : `${t.diff.herMovePct > 0 ? "+" : ""}${t.diff.herMovePct}%`}</td>
+                  <td className="py-1 pr-2 text-right">{t.diff.perShare === null ? <span className="text-muted">other ETF</span> : `${t.diff.perShare > 0 ? "+" : ""}${t.diff.perShare.toFixed(4)}/sh`}</td>
+                  <td className={`py-1 text-right ${t.diff.lagCost === null ? "text-muted" : t.diff.lagCost > 0 ? "text-loss" : "text-gain"}`}>
+                    {t.diff.lagCost === null ? "—" : `${t.diff.estimated ? "≈ " : ""}${money(t.diff.lagCost, { sign: true, cents: true })}`}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="mt-1 text-xs text-muted">
+            Same ETF (copy): the cost is the price difference × shares. Opposite ETF (invert): estimated from how far her ETF moved before my order, reversed, on my order size.
+          </div>
+        </div>
       )}
       <div className="grid gap-3 sm:grid-cols-2 text-xs">
         <div>

@@ -8,6 +8,8 @@ import {
   mirrorOrder,
   parseAlpacaPositions,
   pnlSince,
+  fillDiff,
+  herSymbolsPnl,
   sellShares,
   sizeBuy,
   type Legs,
@@ -152,5 +154,31 @@ describe("pnlSince", () => {
     // bought 10 @ 20, sold 4 @ 22, 6 left at 21: +8 realized + 6 unrealized
     expect(pnlSince([T(100, "BUY", 10, 20), T(200, "SELL", 4, 22)], 50, { SQQQ: 21 }, { SQQQ: 19 })).toBe(14);
     expect(pnlSince([], 50, { SQQQ: 21 }, {})).toBe(0);
+  });
+});
+
+describe("fillDiff", () => {
+  const base: MirrorTrade = { at: 10_000, side: "BUY", symbol: "TQQQ", shares: 10, price: 80.1, dry: true, leg: "TQQQ+", why: "", herSymbol: "TQQQ", herPrice: 80, herFillAt: 7_500, herNow: 80.1 };
+  it("same ETF: exact price difference and delay", () => {
+    const d = fillDiff(base);
+    expect(d).toMatchObject({ delaySec: 2.5, perShare: 0.1, lagCost: 1, estimated: false });
+    expect(fillDiff({ ...base, side: "SELL", price: 79.9 }).lagCost).toBe(1); // sold lower = cost
+  });
+  it("opposite ETF: estimated from her ETF's move, reversed", () => {
+    // her TQQQ up 0.5% after her fill -> my SQQQ about 0.5% cheaper -> the delay helped
+    const d = fillDiff({ ...base, symbol: "SQQQ", price: 20, herNow: 80.4 });
+    expect(d).toMatchObject({ herMovePct: 0.5, perShare: null, lagCost: -1, estimated: true });
+  });
+  it("no fill of hers known", () => {
+    expect(fillDiff({ ...base, herPrice: null, herFillAt: null })).toMatchObject({ delaySec: null, lagCost: null });
+  });
+});
+
+describe("herSymbolsPnl", () => {
+  it("open shares from the previous close, today's fills from their prices, shorts too", () => {
+    // held 10 TQQQ from yesterday (close 78), bought 5 more today @ 79, now 80: 10*2 + 5*1 = 25
+    expect(herSymbolsPnl({ TQQQ: 15, SQQQ: 0 }, [{ side: "buy", qty: 5, symbol: "TQQQ", price: 79 }], { TQQQ: 80 }, { TQQQ: 78 })).toBe(25);
+    // shorted 10 SQQQ today @ 21, now 20: +10
+    expect(herSymbolsPnl({ TQQQ: 0, SQQQ: -10 }, [{ side: "sell_short", qty: 10, symbol: "SQQQ", price: 21 }], { SQQQ: 20 }, { SQQQ: 22 })).toBe(10);
   });
 });

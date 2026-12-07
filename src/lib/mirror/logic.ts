@@ -198,6 +198,73 @@ export interface MirrorTrade {
   leg: LegKey;
   why: string;
   orderId?: string | null;
+  /** Her side of it: the fill that triggered this trade (when known) and her ETF's price when mine was sent. */
+  herSymbol?: MirrorSymbol;
+  herShares?: number;
+  herPrice?: number | null;
+  herFillAt?: number | null;
+  herNow?: number | null;
+}
+
+export interface FillDiff {
+  /** Seconds from her fill to my order. */
+  delaySec: number | null;
+  /** How much her ETF moved between her fill and my order, %. */
+  herMovePct: number | null;
+  /** Same ETF (copy): my price − hers per share. */
+  perShare: number | null;
+  /** What the delay cost me in $ (negative = it helped). Exact for the same ETF, estimated for the opposite one. */
+  lagCost: number | null;
+  estimated: boolean;
+}
+
+/**
+ * Compare one of my trades with the fill of hers that triggered it. For the same ETF the cost is the price
+ * difference; for the opposite ETF (inverse pair) it is estimated as her ETF's move, reversed, on my notional.
+ */
+export function fillDiff(t: MirrorTrade): FillDiff {
+  const out: FillDiff = { delaySec: null, herMovePct: null, perShare: null, lagCost: null, estimated: false };
+  if (t.herFillAt) out.delaySec = Math.max(0, Math.round((t.at - t.herFillAt) / 100) / 10);
+  const hp = t.herPrice ?? null;
+  if (!hp || !(hp > 0)) return out;
+  const sign = t.side === "BUY" ? 1 : -1;
+  if (t.herSymbol === t.symbol) {
+    out.perShare = Math.round((t.price - hp) * 10000) / 10000;
+    out.lagCost = Math.round(sign * (t.price - hp) * t.shares * 100) / 100;
+    out.herMovePct = Math.round(((t.price - hp) / hp) * 10000) / 100;
+    return out;
+  }
+  if (t.herNow && t.herNow > 0) {
+    out.herMovePct = Math.round(((t.herNow - hp) / hp) * 10000) / 100;
+    // The opposite ETF moves roughly the other way: my price drifted by about −herMove.
+    out.lagCost = Math.round(sign * -(out.herMovePct / 100) * t.price * t.shares * 100) / 100;
+    out.estimated = true;
+  }
+  return out;
+}
+
+/**
+ * Her P/L today on TQQQ / SQQQ alone: what she held at the open (now minus today's fills) from the previous
+ * close, today's fills from their prices, all marked at `last`.
+ */
+export function herSymbolsPnl(
+  now: Positions,
+  fillsToday: { side: string; qty: number; symbol: string; price: number }[],
+  last: Partial<Record<MirrorSymbol, number>>,
+  prevClose: Partial<Record<MirrorSymbol, number | null>>,
+): number {
+  let pl = 0;
+  for (const sym of MIRROR_SYMBOLS) {
+    const fills = fillsToday.filter((f) => f.symbol === sym);
+    const q = (f: { side: string; qty: number }) => (f.side.toLowerCase() === "buy" ? f.qty : -f.qty);
+    const end = now[sym] ?? 0;
+    const start = end - fills.reduce((n, f) => n + q(f), 0);
+    const cash = -fills.reduce((n, f) => n + q(f) * f.price, 0);
+    const mark = last[sym] ?? fills[fills.length - 1]?.price ?? 0;
+    const base = prevClose[sym] ?? mark;
+    pl += end * mark - start * base + cash;
+  }
+  return Math.round(pl * 100) / 100;
 }
 
 /**
