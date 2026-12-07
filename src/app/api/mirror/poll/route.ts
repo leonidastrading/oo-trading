@@ -1,0 +1,24 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { requireKv } from "@/lib/apiGuard";
+import { mirrorCronAuthorized } from "@/lib/mirror/config";
+import { pollMirror } from "@/lib/mirror/engine";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 45;
+
+/**
+ * Inverse mirror poll, every minute. Vercel Cron sends "Authorization: Bearer <CRON_SECRET>"; an outside
+ * scheduler can use the same header or ?key=<CRON_SECRET>. Nothing else may call it.
+ */
+async function handle(req: NextRequest) {
+  if (!mirrorCronAuthorized(req.headers.get("authorization"), req.nextUrl.searchParams.get("key"))) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const missing = requireKv();
+  if (missing) return missing;
+  const r = await pollMirror();
+  return NextResponse.json(r, { status: r.ok || r.busy ? 200 : 500 });
+}
+
+export const GET = handle;
+export const POST = handle;

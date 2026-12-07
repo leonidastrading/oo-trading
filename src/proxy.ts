@@ -6,7 +6,8 @@ import { isAllowedEmail } from "@/lib/allowed";
 import { sessionsValidAfter } from "@/lib/sessionEpoch";
 
 // /api/ingest/ checks its own bearer token (write-only backtest refresh); /api/export/ its own (read-only advisor export).
-const PUBLIC_PREFIXES = ["/login", "/api/auth/", "/api/cron/", "/api/ingest/", "/api/export/"];
+// /api/mirror/poll checks CRON_SECRET itself (Vercel Cron / an outside scheduler).
+const PUBLIC_PREFIXES = ["/login", "/api/auth/", "/api/cron/", "/api/ingest/", "/api/export/", "/api/mirror/poll"];
 
 export async function proxy(req: NextRequest) {
   const { pathname, search } = req.nextUrl;

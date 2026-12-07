@@ -1,7 +1,17 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "crons": [
-    { "path": "/api/cron/eod", "schedule": "30 20 * * 1-5" },
-    { "path": "/api/cron/eod", "schedule": "30 21 * * 1-5" }
+    {
+      "path": "/api/cron/eod",
+      "schedule": "30 20 * * 1-5"
+    },
+    {
+      "path": "/api/cron/eod",
+      "schedule": "30 21 * * 1-5"
+    },
+    {
+      "path": "/api/mirror/poll",
+      "schedule": "* * * * *"
+    }
   ]
 }

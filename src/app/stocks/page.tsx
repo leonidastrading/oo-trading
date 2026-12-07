@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { StocksData } from "@/app/api/stocks/route";
 import { money, plClass } from "@/components/format";
+import { MirrorPanel } from "@/components/MirrorPanel";
 import { StockEquity } from "@/components/StockEquity";
 import { StockPnlChart } from "@/components/StockPnlChart";
 import { StockPortfolio } from "@/components/StockPortfolio";
@@ -1363,6 +1364,7 @@ export default function StocksPage() {
 
   return (
     <div className="space-y-5">
+      <MirrorPanel />
       <section className="card flex flex-wrap items-center justify-between gap-3 p-4">
         <div>
           <div className="text-xs uppercase tracking-wide text-muted">Trading account</div>
