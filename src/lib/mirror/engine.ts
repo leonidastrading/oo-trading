@@ -35,6 +35,9 @@ import {
   type Positions,
   type SizingConfig,
   type Universe,
+  addsFor,
+  type HerFill,
+  type OrderTrack,
 } from "./logic";
 
 const K = {
@@ -83,6 +86,8 @@ export interface MirrorState {
   cutoff: string | null;
   /** The ET date the cutoff last flattened, so it runs once a day. */
   cutoffDoneOn: string | null;
+  /** Her recent orders (by Alpaca order id): filled so far and shares sized for them. */
+  herOrders: Record<string, OrderTrack>;
 }
 
 export type SizingChoice = { mode: "shares"; shares: number } | { mode: "multiplier"; multiplier: number };
@@ -103,7 +108,7 @@ export interface LogLine {
 }
 
 const store = () => kv();
-const fresh = (): MirrorState => ({ her: null, legs: emptyLegs(), cursor: null, seenFills: [], lastFillPrice: {}, lastFillAt: {}, mode: null, lastPollAt: null, lastStatus: null, schwabError: null, direction: "invert", paused: false, sizing: null, extLimitPct: null, tickers: null, cutoff: null, cutoffDoneOn: null });
+const fresh = (): MirrorState => ({ her: null, legs: emptyLegs(), cursor: null, seenFills: [], lastFillPrice: {}, lastFillAt: {}, mode: null, lastPollAt: null, lastStatus: null, schwabError: null, direction: "invert", paused: false, sizing: null, extLimitPct: null, tickers: null, cutoff: null, cutoffDoneOn: null, herOrders: {} });
 
 async function loadState(): Promise<MirrorState> {
   const s = await store().get<MirrorState | string>(K.state);
@@ -327,7 +332,7 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
       return false;
     }
     if (intent.short && htb) log.add(`${intent.symbol} is hard-to-borrow: Schwab may reject the short or charge a borrow fee`, "warn");
-    const z = sizeBuy(ctx.sizing, intent.short ? bid : ask, intent.herShares, herPrice, intent.short ? Math.max(-held, 0) : Math.max(held, 0));
+    const z = sizeBuy(ctx.sizing, intent.short ? bid : ask, intent.herShares, herPrice, intent.short ? Math.max(-held, 0) : Math.max(held, 0), { adds: intent.adds, multShares: intent.multShares });
     if (z.shares === 0) {
       log.add(`Skipped ${label}: ${z.why}`, "warn");
       return false;
@@ -478,9 +483,11 @@ export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ 
       const { positions, prices } = await herPositions(c, u.symbols);
       const fills = await herFills(c, s.cursor, u.symbols);
       const seen = new Set(s.seenFills);
+      const newFills: HerFill[] = [];
       for (const f of fills) {
         if (seen.has(f.id)) continue;
         seen.add(f.id);
+        newFills.push({ id: f.id, orderId: f.order_id ?? null, symbol: f.symbol, side: f.side, qty: Number(f.qty) || 0 });
         const px = Number(f.price);
         if (Number.isFinite(px)) s.lastFillPrice[f.symbol] = px;
         const at = Date.parse(f.transaction_time);
@@ -506,7 +513,24 @@ export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ 
         intents = intents.filter((x) => !x.open);
       }
       const ctx: Ctx = { c, sizing: sizingOf(s, c), s, log, mode };
+      // One add per order of hers: later pieces of an order the mirror already followed add nothing.
+      for (const i of intents.filter((x) => x.open)) {
+        const a = addsFor(newFills, i.herSymbol, i.leg.endsWith("+"), s.herOrders ?? {}, ctx.sizing.multiplier);
+        s.herOrders = a.tracks;
+        i.adds = a.adds;
+        i.multShares = a.known ? a.multShares : null;
+      }
+      const ids = Object.keys(s.herOrders ?? {});
+      if (ids.length > 200) for (const id of ids.slice(0, ids.length - 200)) delete s.herOrders[id];
       for (const i of intents) {
+        if (i.open && i.adds === 0 && ctx.sizing.mode !== "multiplier" && ctx.sizing.mode !== "match") {
+          log.add(`Another fill of her order already mirrored: no new ${i.symbol} (${i.why})`);
+          continue;
+        }
+        if (i.open && ctx.sizing.mode === "multiplier" && i.multShares === 0) {
+          log.add(`Her order so far × ${ctx.sizing.multiplier} doesn't reach the next whole share yet: no ${i.symbol} (${i.why})`);
+          continue;
+        }
         // Her latest fill counts as the trigger only if it is recent (her position can also change without one).
         const fillAt = s.lastFillAt[i.herSymbol] ?? null;
         const recent = fillAt !== null && Date.now() - fillAt < 15 * 60_000;
@@ -1012,7 +1036,7 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
 }
 
 /** Local testing only (MIRROR_ALPACA_MOCK=1): set the fake Alpaca positions, e.g. "TQQQ:100,SQQQ:-20". */
-export async function setMockPositions(v: string): Promise<{ ok: boolean; error?: string }> {
+export async function setMockPositions(v: string, order?: string): Promise<{ ok: boolean; error?: string }> {
   if (process.env.MIRROR_ALPACA_MOCK !== "1") return { ok: false, error: "Not in mock mode" };
   // Also record the change as her fills (price a little off the mock quote), like Alpaca would.
   const parse = (x: string | null) => Object.fromEntries(String(x ?? "").split(",").filter(Boolean).map((p) => [p.split(":")[0], Number(p.split(":")[1])]));
@@ -1021,7 +1045,7 @@ export async function setMockPositions(v: string): Promise<{ ok: boolean; error?
   const fills = ((await store().get<unknown[]>("mirror:mock:fills")) ?? []) as unknown[];
   for (const sym of [...new Set([...Object.keys(before), ...Object.keys(after)])]) {
     const dq = (after[sym] ?? 0) - (before[sym] ?? 0);
-    if (dq) fills.push({ id: `m${Date.now()}${sym}`, transaction_time: new Date(Date.now() - 2000).toISOString(), symbol: sym, side: dq > 0 ? "buy" : "sell", qty: String(Math.abs(dq)), price: sym === "TQQQ" ? "79.95" : sym === "SQQQ" ? "20.05" : "99.95" });
+    if (dq) fills.push({ id: `m${Date.now()}${sym}`, order_id: order ? `${order}-${sym}` : undefined, transaction_time: new Date(Date.now() - 2000).toISOString(), symbol: sym, side: dq > 0 ? "buy" : "sell", qty: String(Math.abs(dq)), price: sym === "TQQQ" ? "79.95" : sym === "SQQQ" ? "20.05" : "99.95" });
   }
   await store().set("mirror:mock:fills", fills.slice(-50));
   await store().set("mirror:mock:positions", v);

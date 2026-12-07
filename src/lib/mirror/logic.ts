@@ -71,6 +71,10 @@ export interface Intent {
   /** Her symbol, for the log and for sizing. */
   herSymbol: string;
   why: string;
+  /** Opening only: how many new orders of hers are behind it (0 = more pieces of an order already mirrored). */
+  adds?: number;
+  /** Opening, "multiplier" sizing: shares owed from her orders' running totals (set when her fills are known). */
+  multShares?: number | null;
 }
 
 export interface DiffResult {
@@ -162,15 +166,23 @@ export interface SizingConfig {
  * Whole shares to BUY: by the sizing mode, then cut to the per-order and per-ETF caps. 0 means skip.
  * `herPrice` is her fill price (match mode); `held` is what I already hold of the symbol.
  */
-export function sizeBuy(c: SizingConfig, ask: number, herShares: number, herPrice: number | null, held: number): { shares: number; why: string } {
+export function sizeBuy(
+  c: SizingConfig,
+  ask: number,
+  herShares: number,
+  herPrice: number | null,
+  held: number,
+  per: { adds?: number; multShares?: number | null } = {},
+): { shares: number; why: string } {
   if (!(ask > 0)) return { shares: 0, why: "no ask price" };
+  const adds = per.adds ?? 1;
   let shares: number;
-  if (c.mode === "shares") shares = Math.floor(c.shares);
-  else if (c.mode === "multiplier") shares = Math.floor(herShares * c.multiplier + 1e-9);
+  if (c.mode === "shares") shares = Math.floor(c.shares) * adds;
+  else if (c.mode === "multiplier") shares = per.multShares ?? Math.floor(herShares * c.multiplier + 1e-9);
   else if (c.mode === "match") {
     if (!herPrice || !(herPrice > 0)) return { shares: 0, why: "no fill price of hers to match" };
     shares = Math.floor((herShares * herPrice * c.ratio) / ask);
-  } else shares = Math.floor(c.fixedDollars / ask);
+  } else shares = Math.floor(c.fixedDollars / ask) * adds;
   const notes: string[] = [];
   const byOrder = Math.floor(c.maxOrderDollars / ask);
   if (shares > byOrder) {
@@ -360,4 +372,50 @@ export function parseHHMM(v: string): number | null {
 export function pastCutoff(now: number, cutoff: string | null): boolean {
   const c = cutoff ? parseHHMM(cutoff) : null;
   return c !== null && etParts(now).minutesOfDay >= c;
+}
+
+// ---- Her orders: one "add" per order, not per partial fill ----
+
+export interface HerFill {
+  id: string;
+  orderId: string | null;
+  symbol: string;
+  side: string;
+  qty: number;
+}
+/** Per order of hers: shares filled so far, and shares the mirror has sized for it ("multiplier"). */
+export interface OrderTrack {
+  cum: number;
+  mine: number;
+}
+
+/**
+ * Size an opening intent from the new fills behind it. `adds` counts her orders not seen before (so later pieces
+ * of an order add nothing); `multShares` is what her orders' running totals × multiplier now owe, minus what was
+ * already sized for them (so pieces don't each round down to 0). known = false when no matching fill is found
+ * (her position moved without one): the caller then treats it as one new add.
+ */
+export function addsFor(
+  newFills: HerFill[],
+  symbol: string,
+  long: boolean,
+  tracks: Record<string, OrderTrack>,
+  multiplier: number,
+): { known: boolean; adds: number; multShares: number; orders: string[]; tracks: Record<string, OrderTrack> } {
+  const rel = newFills.filter((f) => f.symbol === symbol && (long ? f.side.toLowerCase() === "buy" : f.side.toLowerCase() !== "buy"));
+  const next = { ...tracks };
+  if (!rel.length) return { known: false, adds: 1, multShares: 0, orders: [], tracks: next };
+  const byOrder = new Map<string, number>();
+  for (const f of rel) byOrder.set(f.orderId ?? f.id, (byOrder.get(f.orderId ?? f.id) ?? 0) + f.qty);
+  let adds = 0;
+  let multShares = 0;
+  for (const [id, qty] of byOrder) {
+    const t = next[id] ? { ...next[id] } : (adds++, { cum: 0, mine: 0 });
+    t.cum += qty;
+    const want = Math.floor(t.cum * multiplier + 1e-9);
+    multShares += Math.max(want - t.mine, 0);
+    t.mine = Math.max(want, t.mine);
+    next[id] = t;
+  }
+  return { known: true, adds, multShares, orders: [...byOrder.keys()], tracks: next };
 }

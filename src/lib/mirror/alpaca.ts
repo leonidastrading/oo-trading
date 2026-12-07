@@ -11,6 +11,7 @@ export interface AlpacaFill {
   side: string;
   qty: string;
   price: string;
+  order_id?: string;
 }
 
 async function alpacaGet<T>(c: MirrorConfig, path: string): Promise<T> {

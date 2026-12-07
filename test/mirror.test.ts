@@ -12,6 +12,7 @@ import {
   mirrorOrder,
   parseAlpacaPositions,
   pnlSince,
+  addsFor,
   fillDiff,
   herSymbolsPnl,
   sellShares,
@@ -232,5 +233,37 @@ describe("daily cutoff", () => {
     expect(pastCutoff(t, "15:45")).toBe(true);
     expect(pastCutoff(t, "15:55")).toBe(false);
     expect(pastCutoff(t, null)).toBe(false);
+  });
+});
+
+describe("one add per order of hers", () => {
+  const f = (id: string, orderId: string, qty: number, side = "buy") => ({ id, orderId, symbol: "TQQQ", side, qty });
+  it("pieces of the same order count once", () => {
+    let a = addsFor([f("1", "A", 300)], "TQQQ", true, {}, 1);
+    expect(a).toMatchObject({ known: true, adds: 1 });
+    a = addsFor([f("2", "A", 400), f("3", "A", 340)], "TQQQ", true, a.tracks, 1);
+    expect(a.adds).toBe(0);
+    a = addsFor([f("4", "B", 10)], "TQQQ", true, a.tracks, 1);
+    expect(a.adds).toBe(1);
+  });
+  it("multiplier sizes from the order's running total, so pieces don't round away", () => {
+    let a = addsFor([f("1", "A", 1)], "TQQQ", true, {}, 0.5);
+    expect(a.multShares).toBe(0);
+    a = addsFor([f("2", "A", 1)], "TQQQ", true, a.tracks, 0.5);
+    expect(a.multShares).toBe(1);
+    a = addsFor([f("3", "A", 1)], "TQQQ", true, a.tracks, 0.5);
+    expect(a.multShares).toBe(0);
+    a = addsFor([f("4", "A", 1)], "TQQQ", true, a.tracks, 0.5);
+    expect(a.multShares).toBe(1);
+  });
+  it("only her opening side counts; no fill found = one unknown add", () => {
+    expect(addsFor([f("1", "A", 5, "sell")], "TQQQ", true, {}, 1)).toMatchObject({ known: false, adds: 1 });
+    expect(addsFor([f("1", "A", 5, "sell_short")], "TQQQ", false, {}, 1)).toMatchObject({ known: true, adds: 1 });
+  });
+  it("sizeBuy uses adds and multShares", () => {
+    const c: SizingConfig = { mode: "shares", shares: 2, ratio: 1, multiplier: 1, fixedDollars: 500, maxOrderDollars: 1000, maxPositionDollars: 5000 };
+    expect(sizeBuy(c, 20, 100, null, 0, { adds: 0 }).shares).toBe(0);
+    expect(sizeBuy(c, 20, 100, null, 0, { adds: 2 }).shares).toBe(4);
+    expect(sizeBuy({ ...c, mode: "multiplier", multiplier: 0.5 }, 20, 1, null, 0, { multShares: 3 }).shares).toBe(3);
   });
 });

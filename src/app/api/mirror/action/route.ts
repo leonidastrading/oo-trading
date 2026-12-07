@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest) {
   const missing = requireKv();
   if (missing) return missing;
-  const b = (await req.json().catch(() => null)) as { action?: string; mode?: string; id?: string; legs?: Record<string, unknown>; positions?: string; direction?: string; resetLegs?: boolean; sizing?: { mode?: string; shares?: unknown; multiplier?: unknown } | null; pct?: unknown; all?: boolean; tickers?: unknown; cutoff?: unknown } | null;
+  const b = (await req.json().catch(() => null)) as { action?: string; mode?: string; id?: string; legs?: Record<string, unknown>; positions?: string; direction?: string; resetLegs?: boolean; sizing?: { mode?: string; shares?: unknown; multiplier?: unknown } | null; pct?: unknown; all?: boolean; tickers?: unknown; cutoff?: unknown; order?: string } | null;
   if (!b?.action) return NextResponse.json({ ok: false, error: "Missing action" }, { status: 400 });
   const r =
     b.action === "mode"
@@ -32,7 +32,7 @@ export async function POST(req: NextRequest) {
                       : b.action === "extlimit"
                   ? await setExtLimit(b.pct)
                   : b.action === "mock"
-              ? await setMockPositions(String(b.positions ?? ""))
+              ? await setMockPositions(String(b.positions ?? ""), b.order ? String(b.order) : undefined)
               : { ok: false, error: "Unknown action" };
   return NextResponse.json(r, { status: r.ok ? 200 : 422 });
 }
