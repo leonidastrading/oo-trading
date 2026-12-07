@@ -388,3 +388,40 @@ describe("legShouldHold", () => {
     expect(legShouldHold("SQQQ+", 0, 1, e, false).target).toBe(0);
   });
 });
+
+describe("scaling out 10 at a time", () => {
+  it("proportional ('N shares'): she buys 100, I hold 100, each 10 she sells I sell 10", () => {
+    const entry = { order: "A", herLot: 100, mine: 100 };
+    let held = 100;
+    const sold: number[] = [];
+    for (let her = 100; her > 0; her -= 10) {
+      const step = proportionalStep(her, her - 10, held, entry, []);
+      if (step.kind !== "trade") throw new Error("expected a trade");
+      sold.push(-step.delta);
+      held += step.delta;
+    }
+    expect(sold).toEqual([10, 10, 10, 10, 10, 10, 10, 10, 10, 10]);
+    expect(held).toBe(0);
+  });
+  it("× her shares: same fraction of the leg each time", () => {
+    let leg = 100;
+    const sold: number[] = [];
+    for (let her = 100; her > 0; her -= 10) {
+      const n = sellShares(leg, her, her - 10);
+      sold.push(n);
+      leg -= n;
+    }
+    expect(sold).toEqual([10, 10, 10, 10, 10, 10, 10, 10, 10, 10]);
+  });
+  it("uneven sizes round to the nearest share and finish at 0", () => {
+    const entry = { order: "A", herLot: 100, mine: 7 };
+    let held = 7;
+    const after: number[] = [];
+    for (let her = 100; her > 0; her -= 10) {
+      const step = proportionalStep(her, her - 10, held, entry, []);
+      if (step.kind === "trade") held += step.delta;
+      after.push(held);
+    }
+    expect(after).toEqual([6, 6, 5, 4, 4, 3, 2, 1, 1, 0]);
+  });
+});
