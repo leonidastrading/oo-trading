@@ -149,6 +149,7 @@ async function withMirrorLock<T>(fn: () => Promise<T>): Promise<T | { busy: true
 /** Clock for market hours; a fixed test time only with the local Alpaca mock. */
 const sessionNow = () => (process.env.MIRROR_ALPACA_MOCK === "1" && process.env.STOCKS_FAKE_NOW ? Date.parse(process.env.STOCKS_FAKE_NOW) : Date.now());
 
+const formatSince = (t: number) => new Date(t).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }) + " ET";
 const isAuthError = (e: unknown) => /reconnect|refresh token|invalid_grant|unauthorized|401|login/i.test((e as Error)?.message ?? "");
 const modeOf = (s: MirrorState, c: MirrorConfig): MirrorMode => s.mode ?? c.envMode;
 const universeOf = (s: MirrorState): Universe => {
@@ -530,6 +531,30 @@ export async function pollMirror(source: "cron" | "stream" = "cron"): Promise<{ 
 
 // ---- Dashboard actions ----
 
+// ---- Health: the Railway listener reports in every minute; the dashboard flags anything that goes quiet. ----
+
+export interface ListenerBeat {
+  at: number;
+  stream: string;
+  since: number | null;
+}
+const STREAM_STATES = ["connecting", "connected", "disconnected", "unauthorized", "paused"];
+
+export async function listenerHeartbeat(stream: string | null, since: number): Promise<void> {
+  const beat: ListenerBeat = { at: Date.now(), stream: stream && STREAM_STATES.includes(stream) ? stream : "unknown", since: Number.isFinite(since) && since > 0 ? since : null };
+  await store().set("mirror:listener", JSON.stringify(beat));
+}
+
+async function loadBeat(): Promise<ListenerBeat | null> {
+  const b = await store().get<ListenerBeat | string>("mirror:listener");
+  return typeof b === "string" ? (JSON.parse(b) as ListenerBeat) : b;
+}
+
+export interface Health {
+  level: "ok" | "warn" | "down";
+  text: string;
+}
+
 /** For the Railway listener: paused (dashboard or MIRROR_ENABLED=false) and the authorized tickers. */
 export async function mirrorStatus(): Promise<{ paused: boolean; symbols: string[] }> {
   const s = await loadState();
@@ -818,6 +843,7 @@ export interface MirrorView {
   maxOrdersPerDay: number | null;
   session: string;
   liveSwitch: boolean;
+  health: { listener: Health; cron: Health; alpaca: Health; schwab: Health };
 }
 
 export async function mirrorView(): Promise<MirrorView> {
@@ -854,7 +880,39 @@ export async function mirrorView(): Promise<MirrorView> {
       ? { connected: false, message: "Schwab login expired: reconnect on the Settings page" }
       : { connected: true, message: `Connected${ts.refreshDaysLeft !== null ? ` · login good for ${ts.refreshDaysLeft} more days` : ""}` };
   const z = c ? sizingOf(s, c) : null;
+  const now = Date.now();
+  const ago = (t: number) => {
+    const sec = Math.round((now - t) / 1000);
+    return sec < 90 ? `${sec}s ago` : sec < 5400 ? `${Math.round(sec / 60)} min ago` : `${Math.round(sec / 3600)} h ago`;
+  };
+  const beat = await loadBeat();
+  const quiet = s.paused || !c?.enabled;
+  const listener: Health = !beat
+    ? { level: "down", text: "Railway listener: never reported in (not deployed, or wrong CRON_SECRET / MIRROR_POLL_URL)" }
+    : now - beat.at > 3 * 60_000
+      ? { level: "down", text: `Railway listener: no report since ${ago(beat.at)} (down?). Instant trades are off; the every-minute check still runs` }
+      : beat.stream === "connected"
+        ? { level: "ok", text: `Railway listener: live on Alpaca's stream${beat.since ? ` since ${formatSince(beat.since)}` : ""} (checked in ${ago(beat.at)})` }
+        : beat.stream === "paused"
+          ? { level: quiet ? "ok" : "warn", text: "Railway listener: disconnected because the mirror is paused" }
+          : beat.stream === "unauthorized"
+            ? { level: "down", text: "Railway listener: Alpaca refused the keys (check ALPACA_KEY_ID / ALPACA_SECRET_KEY on Railway)" }
+            : { level: "warn", text: `Railway listener: running but ${beat.stream === "connecting" ? "still connecting to" : "disconnected from"} Alpaca's stream${beat.since ? ` (${ago(beat.since)})` : ""}; it keeps retrying` };
+  const cronHealth: Health =
+    quiet ? { level: "ok", text: `Every-minute check: ${s.paused ? "paused" : "off"}` }
+    : !s.lastPollAt || now - s.lastPollAt > 3 * 60_000
+      ? { level: "down", text: `Every-minute check: ${s.lastPollAt ? `last ran ${ago(s.lastPollAt)}` : "never ran"} (Vercel cron not reaching it?)` }
+      : { level: "ok", text: `Every-minute check: ran ${ago(s.lastPollAt)}` };
+  const alpacaHealth: Health = configError
+    ? { level: "down", text: `Alpaca: ${configError}` }
+    : herError
+      ? { level: "down", text: `Alpaca API: ${herError}` }
+      : s.paused
+        ? { level: "ok", text: "Alpaca API: not checked while paused" }
+        : { level: "ok", text: "Alpaca API: OK" };
+  const schwabHealth: Health = !schwab.connected ? { level: "down", text: `Schwab: ${schwab.message}` } : mineError ? { level: "warn", text: `Schwab: ${mineError}` } : { level: "ok", text: `Schwab: ${schwab.message}` };
   return {
+    health: { listener, cron: cronHealth, alpaca: alpacaHealth, schwab: schwabHealth },
     configError,
     enabled: c?.enabled ?? false,
     mode: c ? modeOf(s, c) : (s.mode ?? "dry_run"),

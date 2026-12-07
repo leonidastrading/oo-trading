@@ -117,10 +117,20 @@ export function MirrorPanel() {
             <>
               {v.configError && <div className="rounded-lg border border-loss/60 bg-loss/10 p-2 text-sm text-loss">Not running: {v.configError}</div>}
               {!v.configError && !v.enabled && <div className="rounded-lg border border-warn/60 bg-warn/10 p-2 text-sm text-warn">MIRROR_ENABLED is false: nothing is watched or placed.</div>}
-              <div className={`rounded-lg p-2 text-sm ${v.schwab.connected ? "bg-surface-2 text-ink-2" : "border border-loss/60 bg-loss/10 text-loss"}`}>
-                Schwab: {v.schwab.message}
-                {!v.liveSwitch && <span className="text-warn"> · server live switch (STOCK_LIVE_TRADING) is off: real orders are blocked</span>}
-              </div>
+              {(() => {
+                const items = [v.health.listener, v.health.cron, v.health.alpaca, v.health.schwab];
+                const worst = items.some((h) => h.level === "down") ? "down" : items.some((h) => h.level === "warn") ? "warn" : "ok";
+                return (
+                  <div className={`space-y-0.5 rounded-lg p-2 text-sm ${worst === "down" ? "border border-loss/60 bg-loss/10" : worst === "warn" ? "border border-warn/60 bg-warn/10" : "bg-surface-2"}`}>
+                    {items.map((h) => (
+                      <div key={h.text} className={h.level === "down" ? "text-loss" : h.level === "warn" ? "text-warn" : "text-ink-2"}>
+                        {h.level === "ok" ? "🟢" : h.level === "warn" ? "🟡" : "🔴"} {h.text}
+                      </div>
+                    ))}
+                    {!v.liveSwitch && <div className="text-warn">🟡 Server live switch (STOCK_LIVE_TRADING) is off: real orders are blocked</div>}
+                  </div>
+                );
+              })()}
 
               {v.paused && <div className="rounded-lg border border-warn/60 bg-warn/10 p-2 text-sm text-warn">Paused: her account is not watched, nothing is placed, and the Railway listener disconnects within a minute.</div>}
               <div className="flex flex-wrap items-center gap-2">

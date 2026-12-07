@@ -60,6 +60,15 @@ async function trigger(why) {
 let backoff = 1000;
 let ws = null; // the open socket, if any
 let paused = false;
+// Reported to the dashboard so it can show whether instant trading is live.
+let stream = "connecting"; // connecting | connected | disconnected | unauthorized | paused
+let streamSince = Date.now();
+const setStream = (s) => {
+  if (s === stream) return;
+  stream = s;
+  streamSince = Date.now();
+  void checkPaused(); // tell the dashboard now, not in up to a minute
+};
 function connect() {
   if (paused || ws) return;
   const sock = new WebSocket(STREAM);
@@ -86,9 +95,11 @@ function connect() {
       if (msg.data?.status === "authorized") {
         backoff = 1000;
         log("authorized; listening for trade_updates");
+        setStream("connected");
         sock.send(JSON.stringify({ action: "listen", data: { streams: ["trade_updates"] } }));
       } else {
         log("NOT authorized: check ALPACA_KEY_ID / ALPACA_SECRET_KEY");
+        setStream("unauthorized");
       }
       return;
     }
@@ -103,7 +114,11 @@ function connect() {
   sock.on("close", (code) => {
     clearInterval(ping);
     if (ws === sock) ws = null;
-    if (paused) return log("stream closed: mirror paused on the dashboard");
+    if (paused) {
+      setStream("paused");
+      return log("stream closed: mirror paused on the dashboard");
+    }
+    if (stream !== "unauthorized") setStream("disconnected");
     log(`stream closed (${code}); reconnecting in ${backoff / 1000}s`);
     setTimeout(connect, backoff);
     backoff = Math.min(backoff * 2, 60_000);
@@ -114,7 +129,8 @@ function connect() {
 // ---- Pause: every minute ask the dashboard; paused = close the stream, resumed = open it again. ----
 async function checkPaused() {
   try {
-    const res = await fetch(`${POLL}?status=1`, { headers: { Authorization: `Bearer ${CRON}` }, signal: AbortSignal.timeout(15_000) });
+    const q = new URLSearchParams({ status: "1", stream, since: String(streamSince) });
+    const res = await fetch(`${POLL}?${q}`, { headers: { Authorization: `Bearer ${CRON}` }, signal: AbortSignal.timeout(15_000) });
     const body = await res.json();
     if (!res.ok || typeof body.paused !== "boolean") return; // unknown: keep things as they are
     if (Array.isArray(body.symbols) && body.symbols.length) {
