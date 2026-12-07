@@ -118,16 +118,15 @@ export function MirrorPanel() {
               {v.configError && <div className="rounded-lg border border-loss/60 bg-loss/10 p-2 text-sm text-loss">Not running: {v.configError}</div>}
               {!v.configError && !v.enabled && <div className="rounded-lg border border-warn/60 bg-warn/10 p-2 text-sm text-warn">MIRROR_ENABLED is false: nothing is watched or placed.</div>}
               {(() => {
-                const items = [v.health.listener, v.health.cron, v.health.alpaca, v.health.schwab];
-                const worst = items.some((h) => h.level === "down") ? "down" : items.some((h) => h.level === "warn") ? "warn" : "ok";
+                // Only problems are shown: red health lines, and the live switch when real orders would be blocked.
+                const red = [v.health.listener, v.health.cron, v.health.alpaca, v.health.schwab].filter((h) => h.level === "down").map((h) => h.text);
+                if (!v.liveSwitch && v.mode !== "dry_run") red.push(`Server live switch (STOCK_LIVE_TRADING) is off: ${MODE_LABEL[v.mode]} orders will be blocked`);
+                if (!red.length) return null;
                 return (
-                  <div className={`space-y-0.5 rounded-lg p-2 text-sm ${worst === "down" ? "border border-loss/60 bg-loss/10" : worst === "warn" ? "border border-warn/60 bg-warn/10" : "bg-surface-2"}`}>
-                    {items.map((h) => (
-                      <div key={h.text} className={h.level === "down" ? "text-loss" : h.level === "warn" ? "text-warn" : "text-ink-2"}>
-                        {h.level === "ok" ? "🟢" : h.level === "warn" ? "🟡" : "🔴"} {h.text}
-                      </div>
+                  <div className="space-y-0.5 rounded-lg border border-loss/60 bg-loss/10 p-2 text-sm text-loss">
+                    {red.map((t) => (
+                      <div key={t}>🔴 {t}</div>
                     ))}
-                    {!v.liveSwitch && <div className="text-warn">🟡 Server live switch (STOCK_LIVE_TRADING) is off: real orders are blocked</div>}
                   </div>
                 );
               })()}
