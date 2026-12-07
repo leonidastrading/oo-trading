@@ -26,14 +26,26 @@ async function alpacaGet<T>(c: MirrorConfig, path: string): Promise<T> {
 }
 
 /** Her TQQQ / SQQQ positions (signed; missing = 0), plus each one's current price from Alpaca. */
-export async function herPositions(c: MirrorConfig, symbols: string[]): Promise<{ positions: Positions; prices: Record<string, number> }> {
-  const rows = await alpacaGet<{ symbol?: string; qty?: string; side?: string; current_price?: string }[]>(c, "/v2/positions");
+/** Her open position per symbol: average entry, current price and open P/L (signed, so a short gains when the price falls). */
+export type HerDetail = Record<string, { qty: number; avg: number; price: number; pl: number }>;
+
+export async function herPositions(c: MirrorConfig, symbols: string[]): Promise<{ positions: Positions; prices: Record<string, number>; detail: HerDetail }> {
+  const rows = await alpacaGet<{ symbol?: string; qty?: string; side?: string; current_price?: string; avg_entry_price?: string; unrealized_pl?: string }[]>(c, "/v2/positions");
   const prices: Record<string, number> = {};
+  const detail: HerDetail = {};
   for (const r of rows) {
     const p = Number(r.current_price);
-    if (r.symbol && Number.isFinite(p)) prices[r.symbol.toUpperCase()] = p;
+    if (!r.symbol || !Number.isFinite(p)) continue;
+    const sym = r.symbol.toUpperCase();
+    prices[sym] = p;
+    const avg = Number(r.avg_entry_price);
+    const q = Math.abs(Number(r.qty));
+    const qty = r.side === "short" || Number(r.qty) < 0 ? -q : q;
+    if (!symbols.includes(sym) || !Number.isFinite(avg) || !qty) continue;
+    const pl = Number(r.unrealized_pl);
+    detail[sym] = { qty, avg, price: p, pl: Number.isFinite(pl) ? pl : Math.round((p - avg) * qty * 100) / 100 };
   }
-  return { positions: parseAlpacaPositions(rows, symbols), prices };
+  return { positions: parseAlpacaPositions(rows, symbols), prices, detail };
 }
 
 /** Her fills in the authorized symbols after `after` (ISO time), oldest first, up to 100. */
@@ -76,7 +88,9 @@ async function mockAlpaca(path: string): Promise<unknown> {
       .filter(Boolean)
       .map((p) => {
         const [symbol, qty] = p.split(":");
-        return { symbol, qty, side: Number(qty) < 0 ? "short" : "long", current_price: symbol === "TQQQ" ? "80" : symbol === "SQQQ" ? "20" : "100" };
+        const price = symbol === "TQQQ" ? 80 : symbol === "SQQQ" ? 20 : 100;
+        const avg = price * 0.995;
+        return { symbol, qty, side: Number(qty) < 0 ? "short" : "long", current_price: String(price), avg_entry_price: String(avg), unrealized_pl: String(Math.round((price - avg) * Number(qty) * 100) / 100) };
       });
   }
   if (path.startsWith("/v2/account/portfolio/history")) {

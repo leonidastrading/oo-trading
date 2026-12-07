@@ -51,7 +51,16 @@ export function MirrorPnlCard() {
   const lagTotal = d.mine.trades.reduce((n, t) => n + (t.diff.lagCost ?? 0), 0);
   const anyLag = d.mine.trades.some((t) => t.diff.lagCost !== null);
   const anyEstimated = d.mine.trades.some((t) => t.diff.estimated);
-  const hasChart = d.mine.curve.length > 1 || d.her.curve.length > 1;
+  // Start the chart at today's first trade (hers or mine); before that both lines are flat.
+  const firstTrade = Math.min(...d.her.fills.map((f) => f.at), ...d.mine.trades.map((t) => t.at));
+  const clip = (curve: PnlPoint[]) => {
+    if (!Number.isFinite(firstTrade)) return curve;
+    const after = curve.filter((p) => p.t >= firstTrade);
+    return after.length && after[0].t > firstTrade ? [{ t: firstTrade, pl: at(curve, firstTrade) }, ...after] : after;
+  };
+  const herCurve = clip(d.her.curve);
+  const myCurve = clip(d.mine.curve);
+  const hasChart = myCurve.length > 1 || herCurve.length > 1;
   const triangle = (color: string) =>
     function Mark(p: { cx?: number; cy?: number; payload?: { buy: boolean } }) {
       const { cx = 0, cy = 0 } = p;
@@ -93,8 +102,8 @@ export function MirrorPnlCard() {
                 }}
               />
               <Legend wrapperStyle={{ fontSize: 12 }} />
-              <Line data={d.her.curve} dataKey="pl" name="Her P/L" stroke="#a78bfa" strokeWidth={2} dot={false} isAnimationActive={false} />
-              <Line data={d.mine.curve} dataKey="pl" name="My P/L" stroke="#38bdf8" strokeWidth={2} dot={false} isAnimationActive={false} />
+              <Line data={herCurve} dataKey="pl" name="Her P/L" stroke="#a78bfa" strokeWidth={2} dot={false} isAnimationActive={false} />
+              <Line data={myCurve} dataKey="pl" name="My P/L" stroke="#38bdf8" strokeWidth={2} dot={false} isAnimationActive={false} />
               <Scatter data={herMarks} dataKey="y" name="Her trades" fill="#a78bfa" shape={triangle("#a78bfa")} isAnimationActive={false} />
               <Scatter data={myMarks} dataKey="y" name="My trades" fill="#38bdf8" shape={triangle("#38bdf8")} isAnimationActive={false} />
             </ComposedChart>

@@ -7,7 +7,7 @@ import { tokenStatus } from "../schwab/tokens";
 import { schwabOrder } from "../schwab/trading";
 import { heldStocks, stockQuotes, tradingAccount, type TradingAccount } from "../stocks/engine";
 import { etParts } from "../time";
-import { herAccount, herFills, herHistory, herPositions } from "./alpaca";
+import { herAccount, herFills, herHistory, herPositions, type HerDetail } from "./alpaca";
 import { MirrorConfigError, mirrorConfig, MIRROR_MODES, type MirrorConfig, type MirrorMode } from "./config";
 import {
   DEFAULT_EXT_LIMIT_PCT,
@@ -855,10 +855,12 @@ export interface MirrorView {
   caps: string;
   her: Positions | null;
   herLive: Positions | null;
+  /** Her open positions with average entry and open P/L, per symbol. */
+  herDetail: HerDetail | null;
   herError: string | null;
   legs: Legs;
   pending: Pending[];
-  mine: { symbol: string; qty: number; avgPrice: number }[] | null;
+  mine: { symbol: string; qty: number; avgPrice: number; price: number | null; pl: number | null }[] | null;
   mineError: string | null;
   schwab: { connected: boolean; message: string };
   log: LogLine[];
@@ -881,10 +883,11 @@ export async function mirrorView(): Promise<MirrorView> {
   }
   const u = universeOf(s);
   let herLive: Positions | null = null;
+  let herDetail: HerDetail | null = null;
   let herError: string | null = null;
   if (c) {
     try {
-      if (!s.paused) herLive = (await herPositions(c, u.symbols)).positions;
+      if (!s.paused) ({ positions: herLive, detail: herDetail } = await herPositions(c, u.symbols));
     } catch (e) {
       herError = (e as Error).message;
     }
@@ -893,7 +896,10 @@ export async function mirrorView(): Promise<MirrorView> {
   let mineError: string | null = null;
   try {
     const acct = await tradingAccount();
-    mine = (await heldStocks(acct)).filter((h) => u.symbols.includes(h.symbol)).map((h) => ({ symbol: h.symbol, qty: h.qty, avgPrice: h.avgPrice }));
+    mine = (await heldStocks(acct)).filter((h) => u.symbols.includes(h.symbol)).map((h) => {
+        const price = h.qty && Number.isFinite(h.marketValue) ? h.marketValue / h.qty : null;
+        return { symbol: h.symbol, qty: h.qty, avgPrice: h.avgPrice, price, pl: price === null ? null : Math.round((price - h.avgPrice) * h.qty * 100) / 100 };
+      });
   } catch (e) {
     mineError = isAuthError(e) ? "Schwab login expired: reconnect on the Settings page" : (e as Error).message;
   }
@@ -953,6 +959,7 @@ export async function mirrorView(): Promise<MirrorView> {
     cutoffActive: pastCutoff(sessionNow(), s.cutoff),
     caps: !z || !c ? "—" : `max $${z.maxOrderDollars}/order · $${z.maxPositionDollars} per ticker · ${c.maxOrdersPerDay} orders/day`,
     her: s.her,
+    herDetail,
     herLive,
     herError,
     legs: Object.fromEntries(legKeys(u).map((k) => [k, s.legs[k] ?? 0])),

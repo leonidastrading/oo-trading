@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { MirrorView } from "@/lib/mirror/engine";
 import { legTarget, type Universe } from "@/lib/mirror/logic";
 import { MirrorPnlCard } from "./MirrorPnlCard";
+import { money, plClass } from "./format";
 import { formatDateTimeET } from "@/lib/time";
 import { usePref } from "./usePref";
 
@@ -402,11 +403,18 @@ export function MirrorPanel() {
                       <tbody>
                         {v.symbols.map((sym) => {
                           const h = v.mine?.find((m) => m.symbol === sym);
+                          const d = v.herDetail?.[sym];
                           return (
                             <tr key={sym} className="border-t border-border/50">
                               <td className="py-1 pr-2 font-semibold">{sym}</td>
-                              <td className="py-1 pr-2">{qty(her?.[sym])}</td>
-                              <td className="py-1 pr-2">{v.mine ? (h ? `${h.qty} sh @ ${h.avgPrice}` : "0") : "—"}</td>
+                              <td className="py-1 pr-2">
+                                {d ? `${d.qty < 0 ? "short " : ""}${Math.abs(d.qty)} @ ${d.avg.toFixed(2)}` : qty(her?.[sym])}
+                                {d && <OpenPl pl={d.pl} shares={d.qty} />}
+                              </td>
+                              <td className="py-1 pr-2">
+                                {v.mine ? (h ? `${h.qty < 0 ? "short " : ""}${Math.abs(h.qty)} @ ${h.avgPrice.toFixed(2)}` : "0") : "—"}
+                                {h && h.pl !== null && <OpenPl pl={h.pl} shares={h.qty} />}
+                              </td>
                               {legCell(`${sym}+`)}
                               {legCell(`${sym}-`)}
                             </tr>
@@ -463,5 +471,16 @@ export function MirrorPanel() {
         </>
       )}
     </section>
+  );
+}
+
+/** Open P/L per share (so her 1,000 shares and my 4 compare directly) and in total. */
+function OpenPl({ pl, shares }: { pl: number; shares: number }) {
+  const per = shares ? pl / Math.abs(shares) : 0;
+  return (
+    <div className={`text-xs ${plClass(per)}`}>
+      {Math.abs(per) < 1 ? `${per > 0 ? "+" : per < 0 ? "−" : ""}${Math.abs(per * 100).toFixed(1)}¢` : money(per, { sign: true, cents: true })}/sh{" "}
+      <span className="text-muted">({money(pl, { sign: true, cents: true })})</span>
+    </div>
   );
 }
