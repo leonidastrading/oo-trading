@@ -304,8 +304,9 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
         color: css("--gain", "#3fb59d"),
         lineWidth: 2,
         lineStyle: LineStyle.Dashed,
-        // Intraday the P/L is an HTML tag in the price-axis column (see place()), so it never covers bars.
-        axisLabelVisible: isDaily,
+        // Its price on the axis (highlighted in the line's color); intraday the P/L is an HTML tag at the
+        // pane's left edge (see place()).
+        axisLabelVisible: true,
         title: isDaily ? money(bestPnl, { sign: true }) : "",
       });
     }
@@ -402,25 +403,17 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
       overlay.prepend(svg);
     }
     // One P/L tag per best-close line (both edges of a flat zone).
-    // One highlighted price tag per line at the pane's left edge, so the level reads at a glance.
-    const bestTags: { price: number; el: HTMLDivElement; px: HTMLDivElement }[] = [];
+    const bestTags: { price: number; el: HTMLDivElement }[] = [];
     if (overlay && !isDaily) {
       for (const price of bestLevels) {
-        const px = document.createElement("div");
-        px.className = "absolute whitespace-nowrap rounded-sm px-1 py-0.5 text-xs font-semibold tabular-nums";
-        px.title = bestHigh !== null ? `Best close ${bestPrice}–${bestHigh}` : `Best close ${price}`;
-        px.style.background = css("--gain", "#3fb59d");
-        px.style.color = css("--page", "#0c0c0b");
-        px.textContent = price.toFixed(2);
-        overlay.append(px);
         const el = document.createElement("div");
-        el.className = "absolute whitespace-nowrap rounded-sm py-0.5 pr-1 text-right text-xs font-semibold";
+        el.className = "absolute whitespace-nowrap rounded-sm px-1 py-0.5 text-xs font-semibold";
         el.title = bestHigh !== null ? `Best close ${bestPrice}–${bestHigh}` : `Best close ${price}`;
         el.style.background = css("--gain", "#3fb59d");
         el.style.color = css("--page", "#0c0c0b");
         el.textContent = money(bestPnl, { sign: true });
         overlay.append(el);
-        bestTags.push({ price, el, px });
+        bestTags.push({ price, el });
       }
     }
     const GAP = 26; // px between the bar's high/low and its label, clear of the arrow
@@ -454,30 +447,17 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
       });
       // The library's attribution logo sits in the pane's bottom-left corner: keep labels off it.
       const placed: { l: number; t: number; r: number; b: number }[] = [{ l: 0, t: paneH - 34, r: 50, b: paneH }];
-      // Best-close P/L in the price-axis column at its line's level (no candles there), nudged clear of the
-      // live price label when the two are close.
-      for (const { price, el, px } of bestTags) {
+      // Best-close P/L at the pane's left edge, at its line's level; trade labels keep clear of it.
+      for (const { price, el } of bestTags) {
         const by = series.priceToCoordinate(price);
-        if (by === null || by < 0 || by > paneH) {
-          el.style.display = "none";
-          px.style.display = "none";
-        } else {
+        if (by === null || by < 0 || by > paneH) el.style.display = "none";
+        else {
           el.style.display = "";
-          px.style.display = "";
-          const ph = px.offsetHeight;
-          const pt = Math.min(Math.max(0, by - ph / 2), paneH - ph);
-          px.style.left = "2px";
-          px.style.top = `${pt}px`;
-          placed.push({ l: 2, t: pt, r: 2 + px.offsetWidth, b: pt + ph });
-          const axisW = chart.priceScale("right").width();
-          el.style.width = `${Math.max(axisW - 2, 0)}px`;
           const h = el.offsetHeight;
-          let top = by - h / 2;
-          const last = bars[bars.length - 1];
-          const ly = last ? series.priceToCoordinate(last.close) : null;
-          if (ly !== null && Math.abs(ly - by) < h + 2) top = ly > by ? ly - h / 2 - h - 2 : ly + h / 2 + 2;
-          el.style.left = `${paneW + 1}px`;
-          el.style.top = `${Math.min(Math.max(0, top), paneH - h)}px`;
+          const top = Math.min(Math.max(0, by - h / 2), paneH - h);
+          el.style.left = "2px";
+          el.style.top = `${top}px`;
+          placed.push({ l: 2, t: top, r: 2 + el.offsetWidth, b: top + h });
         }
       }
       const free = (r: { l: number; t: number; r: number; b: number }) =>
