@@ -5,6 +5,8 @@ import {
   strandedLegs,
   proportionalStep,
   legShouldHold,
+  orderOutcome,
+  herOrdersIn,
   parseHHMM,
   pastCutoff,
   diffPositions,
@@ -296,23 +298,24 @@ describe("strandedLegs", () => {
 });
 
 describe("proportionalStep", () => {
+  const T = 1_000_000;
   const e = { order: "A", herLot: 1040, mine: 1 };
   it("opens from flat", () => {
-    expect(proportionalStep(0, 1040, 0, undefined, ["A"])).toEqual({ kind: "open" });
+    expect(proportionalStep(0, 1040, 0, undefined, [{ id: "A", at: T }])).toEqual({ kind: "open" });
   });
   it("later pieces of her entry order only grow her lot", () => {
-    expect(proportionalStep(300, 1040, 1, { order: "A", herLot: 300, mine: 1 }, ["A"])).toEqual({ kind: "grow", herLot: 1040, order: "A" });
+    expect(proportionalStep(300, 1040, 1, { order: "A", herLot: 300, mine: 1 }, [{ id: "A", at: T }])).toEqual({ kind: "grow", herLot: 1040, orders: ["A"] });
   });
   it("adopts the order when the entry fill wasn't reported yet", () => {
-    expect(proportionalStep(300, 1040, 1, { order: null, herLot: 300, mine: 1 }, ["A"]).kind).toBe("grow");
+    expect(proportionalStep(300, 1040, 1, { order: null, herLot: 300, mine: 1 }, [{ id: "A", at: T }]).kind).toBe("grow");
   });
   it("a second lot of the same size adds one share", () => {
-    expect(proportionalStep(1040, 2080, 1, e, ["B"])).toEqual({ kind: "trade", delta: 1, target: 2 });
+    expect(proportionalStep(1040, 2080, 1, e, [{ id: "B", at: T }])).toEqual({ kind: "trade", delta: 1, target: 2 });
   });
   it("a trim and re-add even out instead of drifting", () => {
     const two = { order: "A", herLot: 1040, mine: 1 };
     expect(proportionalStep(2080, 1820, 2, two, [])).toEqual({ kind: "trade", delta: 0, target: 2 });
-    expect(proportionalStep(1820, 2080, 2, two, ["C"])).toEqual({ kind: "trade", delta: 0, target: 2 });
+    expect(proportionalStep(1820, 2080, 2, two, [{ id: "C", at: T }])).toEqual({ kind: "trade", delta: 0, target: 2 });
   });
   it("halving sells half", () => {
     expect(proportionalStep(2080, 1040, 2, e, [])).toEqual({ kind: "trade", delta: -1, target: 1 });
@@ -321,10 +324,43 @@ describe("proportionalStep", () => {
     expect(proportionalStep(2080, 0, 3, e, [])).toEqual({ kind: "trade", delta: -3, target: 0 });
   });
   it("a partly filled second order waits for the next whole share", () => {
-    expect(proportionalStep(1040, 1340, 1, e, ["B"])).toEqual({ kind: "trade", delta: 0, target: 1 });
-    expect(proportionalStep(1340, 2080, 1, e, ["B"])).toEqual({ kind: "trade", delta: 1, target: 2 });
+    expect(proportionalStep(1040, 1340, 1, e, [{ id: "B", at: T }])).toEqual({ kind: "trade", delta: 0, target: 1 });
+    expect(proportionalStep(1340, 2080, 1, e, [{ id: "B", at: T }])).toEqual({ kind: "trade", delta: 1, target: 2 });
+  });
+  it("two fast clicks count as one entry", () => {
+    const fast = { order: "A", herLot: 100, mine: 1, at: T, orders: ["A"] };
+    expect(proportionalStep(100, 200, 1, fast, [{ id: "B", at: T + 3000 }])).toEqual({ kind: "grow", herLot: 200, orders: ["A", "B"] });
+  });
+  it("a later order is a real add", () => {
+    const e2 = { order: "A", herLot: 100, mine: 1, at: T, orders: ["A"] };
+    expect(proportionalStep(100, 200, 1, e2, [{ id: "B", at: T + 60_000 }])).toEqual({ kind: "trade", delta: 1, target: 2 });
+  });
+  it("more pieces of a merged order stay in the entry", () => {
+    const e3 = { order: "A", herLot: 150, mine: 1, at: T, orders: ["A", "B"] };
+    expect(proportionalStep(150, 200, 1, e3, [{ id: "B", at: T + 60_000 }]).kind).toBe("grow");
   });
 });
+
+describe("orderOutcome / herOrdersIn", () => {
+  it("reads Schwab's order status", () => {
+    expect(orderOutcome("FILLED", 2, 2)).toEqual({ done: true, unfilled: 0 });
+    expect(orderOutcome("WORKING", 2, 0)).toEqual({ done: false, unfilled: 0 });
+    expect(orderOutcome("REJECTED", 2, 0)).toEqual({ done: true, unfilled: 2 });
+    expect(orderOutcome("CANCELED", 3, 1)).toEqual({ done: true, unfilled: 2 });
+    expect(orderOutcome("EXPIRED", 1, undefined)).toEqual({ done: true, unfilled: 1 });
+  });
+  it("groups her fills by order with the first fill time", () => {
+    const f = [
+      { id: "1", orderId: "A", symbol: "SQQQ", side: "buy", qty: 50, at: 2000 },
+      { id: "2", orderId: "A", symbol: "SQQQ", side: "buy", qty: 50, at: 1000 },
+      { id: "3", orderId: "B", symbol: "SQQQ", side: "sell", qty: 10, at: 1500 },
+      { id: "4", orderId: "C", symbol: "TQQQ", side: "buy", qty: 10, at: 1500 },
+    ];
+    expect(herOrdersIn(f, "SQQQ", true)).toEqual([{ id: "A", at: 1000 }]);
+    expect(herOrdersIn(f, "SQQQ", false)).toEqual([{ id: "B", at: 1500 }]);
+  });
+});
+
 
 describe("legShouldHold", () => {
   const e = { order: "A", herLot: 1040, mine: 1 };

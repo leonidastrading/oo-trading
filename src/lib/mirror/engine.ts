@@ -40,6 +40,9 @@ import {
   type OrderTrack,
   proportionalStep,
   legShouldHold,
+  herOrdersIn,
+  orderOutcome,
+  ENTRY_MERGE_MS,
   type LegEntry,
 } from "./logic";
 
@@ -383,7 +386,10 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
   await recordTrade({ at: Date.now(), side: isBuyish(intent.side) ? "BUY" : "SELL", instruction: intent.side, symbol: intent.symbol, shares, price, dry: mode === "dry_run", leg: intent.leg, why: intent.why, orderId, herSymbol: intent.herSymbol, herShares: intent.herShares, herPrice, herFillAt, herNow });
   if (/[+-]$/.test(intent.leg)) {
     s.legs[intent.leg] = Math.max(0, (s.legs[intent.leg] ?? 0) + (intent.open ? shares : -shares));
-    if (intent.open && intent.entry) s.legEntry[intent.leg] = { order: intent.entry.order, herLot: intent.entry.herLot, mine: shares };
+    if (intent.open && intent.entry) {
+      const e = intent.entry;
+      s.legEntry[intent.leg] = { order: e.order, herLot: e.herLot, mine: shares, at: e.at, orders: e.orders ?? (e.order ? [e.order] : []) };
+    }
   }
   return true;
 }
@@ -456,41 +462,59 @@ async function flattenCore(c: MirrorConfig, s: MirrorState, log: Logger, mode: M
 
 
 /**
- * Live, regular hours: if Schwab holds fewer shares than the mirror counts on a side (an order that was
- * rejected or never filled, or shares sold by hand), lower the count to what is there so the check buys the
- * rest back. Symbols the mirror traded in the last 2 minutes are left alone (fills and Schwab's position can lag).
- * Extra shares in Schwab are yours and are never touched.
+ * Follow up the mirror's own live orders: once Schwab reports one done, record what actually filled (and at what
+ * price). Shares that never filled (rejected, cancelled, expired) come off the count for an opening order, or go
+ * back on it for a closing one, so the check redoes them. Only the mirror's orders are looked at: shares you buy
+ * or sell yourself are never fought.
  */
-async function verifyWithSchwab(s: MirrorState, log: Logger, u: Universe): Promise<void> {
-  const counted = heldBySymbol(s, u);
-  if (!counted.size) return;
+async function checkMirrorOrders(s: MirrorState, log: Logger): Promise<void> {
+  const all = await loadTrades();
+  const now = Date.now();
+  const due = all.filter((t) => !t.dry && t.orderId && !t.checked && now - t.at > 15_000 && now - t.at < 2 * 86_400_000).slice(-20);
+  if (!due.length) return;
   const acct = await tradingAccount();
-  const held = await heldStocks(acct);
-  const since = Date.now() - 120_000;
-  const recent = new Set((await loadTrades()).filter((t) => !t.dry && t.at >= since).map((t) => t.symbol));
-  for (const [, e] of counted) {
-    if (recent.has(e.symbol)) continue;
-    const q = held.find((h) => h.symbol === e.symbol)?.qty ?? 0;
-    const have = e.short ? Math.max(-q, 0) : Math.max(q, 0);
-    if (have >= e.shares) continue;
-    let missing = e.shares - have;
-    for (const leg of e.legs) {
-      const cut = Math.min(missing, s.legs[leg] ?? 0);
-      s.legs[leg] = (s.legs[leg] ?? 0) - cut;
-      missing -= cut;
+  let changed = false;
+  for (const t of due) {
+    let o: { status?: string; filledQuantity?: number; orderActivityCollection?: { executionLegs?: { price?: number; quantity?: number }[] }[] } | null;
+    try {
+      o = (await schwabOrder<typeof o>("GET", `/trader/v1/accounts/${acct.hash}/orders/${t.orderId}`)).data;
+    } catch (e) {
+      if (/\b404\b|not found/i.test((e as Error).message)) {
+        t.checked = true;
+        changed = true;
+      }
+      continue;
     }
-    log.add(`Schwab shows ${have} ${e.symbol}${e.short ? " short" : ""} but the mirror counted ${e.shares}: count set to ${have}, the check will make up the difference`, "warn");
+    const out = orderOutcome(o?.status, t.shares, o?.filledQuantity);
+    if (!out.done) continue;
+    t.checked = true;
+    changed = true;
+    const legs = (o?.orderActivityCollection ?? []).flatMap((a) => a.executionLegs ?? []);
+    const q = legs.reduce((n, l) => n + (l.quantity ?? 0), 0);
+    if (q > 0) t.price = Math.round((legs.reduce((n, l) => n + (l.price ?? 0) * (l.quantity ?? 0), 0) / q) * 100) / 100;
+    if (!out.unfilled) continue;
+    const instr = t.instruction ?? t.side;
+    const opening = instr === "BUY" || instr === "SELL_SHORT";
+    t.sent = t.shares;
+    t.shares -= out.unfilled;
+    if (/[+-]$/.test(t.leg)) {
+      s.legs[t.leg] = Math.max(0, (s.legs[t.leg] ?? 0) + (opening ? -out.unfilled : out.unfilled));
+      log.add(`Schwab ${String(o?.status).toLowerCase()} ${out.unfilled} of ${t.sent} in my ${instr.replace(/_/g, " ")} ${t.symbol} (order ${t.orderId}): the check will redo it`, "warn");
+    } else {
+      log.add(`Schwab ${String(o?.status).toLowerCase()} ${out.unfilled} of ${t.sent} in my ${instr.replace(/_/g, " ")} ${t.symbol} (order ${t.orderId}, ${t.why}): check Schwab`, "error");
+    }
   }
+  if (changed) await store().set(K.trades, JSON.stringify(all.slice(-TRADES_MAX)));
 }
 
 /** The every-poll check: trade each leg to what her current position says it should hold. */
 async function reconcile(ctx: Ctx, positions: Positions, prices: Record<string, number>, u: Universe, touched: Set<string>, proportional: boolean, withSchwab: boolean): Promise<void> {
   const { s, log, mode } = ctx;
   s.legRetryAt ??= {};
-  // Against Schwab's actual shares: on the minute polls and fill-triggered ones, not every few seconds.
-  if (withSchwab && mode !== "dry_run" && marketSession(sessionNow()) === "regular") {
+  // How the mirror's own orders ended up: on the minute polls and fill-triggered ones, not every few seconds.
+  if (withSchwab && mode !== "dry_run") {
     try {
-      await verifyWithSchwab(s, log, u);
+      await checkMirrorOrders(s, log);
     } catch (e) {
       // Shown in the health strip; not logged every few seconds.
       s.schwabError = isAuthError(e) ? "Schwab login expired: reconnect on the Settings page" : (e as Error).message;
@@ -605,7 +629,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       for (const f of fills) {
         if (seen.has(f.id)) continue;
         seen.add(f.id);
-        newFills.push({ id: f.id, orderId: f.order_id ?? null, symbol: f.symbol, side: f.side, qty: Number(f.qty) || 0 });
+        newFills.push({ id: f.id, orderId: f.order_id ?? null, symbol: f.symbol, side: f.side, qty: Number(f.qty) || 0, at: Date.parse(f.transaction_time) || 0 });
         const px = Number(f.price);
         if (Number.isFinite(px)) s.lastFillPrice[f.symbol] = px;
         const at = Date.parse(f.transaction_time);
@@ -635,15 +659,15 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
         // A leg opened before proportional sizing: take its current size against her side as the entry.
         if (!s.legEntry[i.leg] && held > 0 && was > 0) s.legEntry[i.leg] = { order: null, herLot: was, mine: held };
         const long = i.leg.endsWith("+");
-        const orders = [...new Set(newFills.filter((f) => f.symbol === i.herSymbol && (f.side.toLowerCase() === "buy") === long).map((f) => f.orderId ?? f.id))];
+        const orders = herOrdersIn(newFills, i.herSymbol, long);
         const step = proportionalStep(was, is, held, s.legEntry[i.leg], orders);
         const buySide = i.short ? "SELL_SHORT" : "BUY";
         const sellSide = i.short ? "BUY_TO_COVER" : "SELL";
         if (step.kind === "open") {
-          intents.push({ ...i, open: true, side: buySide, shares: null, adds: 1, entry: { order: orders.at(-1) ?? null, herLot: is } });
+          intents.push({ ...i, open: true, side: buySide, shares: null, adds: 1, entry: { order: orders[0]?.id ?? null, herLot: is, at: orders.length ? Math.min(...orders.map((o) => o.at)) : Date.now(), orders: orders.map((o) => o.id) } });
         } else if (step.kind === "grow") {
-          s.legEntry[i.leg] = { ...s.legEntry[i.leg], herLot: step.herLot, order: step.order };
-          log.add(`More of her entry order (${i.why}): your ${i.symbol} stays at ${held}`);
+          s.legEntry[i.leg] = { ...s.legEntry[i.leg], herLot: step.herLot, orders: step.orders };
+          log.add(`Still her entry (same order, or another within ${ENTRY_MERGE_MS / 1000}s of it) (${i.why}): your ${i.symbol} stays at ${held}`);
         } else if (step.delta > 0) {
           intents.push({ ...i, open: true, side: buySide, shares: null, fixedShares: step.delta, adds: 1, why: `${i.why} → you ${step.target}` });
         } else if (step.delta < 0) {

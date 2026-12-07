@@ -81,7 +81,7 @@ export interface Intent {
   /** Opening: buy exactly this many shares (proportional sizing), still cut to the $ caps. */
   fixedShares?: number;
   /** Opening a fresh position: once filled, remember her lot so later changes size proportionally. */
-  entry?: { order: string | null; herLot: number };
+  entry?: { order: string | null; herLot: number; at?: number; orders?: string[] };
 }
 
 export interface DiffResult {
@@ -184,30 +184,47 @@ export interface LegEntry {
   order: string | null;
   herLot: number;
   mine: number;
+  /** When her entry started (her first fill), and every order of hers counted as part of the entry. */
+  at?: number;
+  orders?: string[];
+}
+
+/** Orders of hers that start filling within this long of her first entry fill count as one entry (fast clicks). */
+export const ENTRY_MERGE_MS = 10_000;
+
+/** One of her orders behind new opening fills: its id and its first fill time (ms). */
+export interface HerOrderSeen {
+  id: string;
+  at: number;
 }
 
 export type LegStep =
   /** Her side went from flat to a position: open as the sizing says, then remember the entry. */
   | { kind: "open" }
-  /** More fills of her entry order: her lot is bigger, my size stays. */
-  | { kind: "grow"; herLot: number; order: string | null }
+  /** More fills of her entry order(s): her lot is bigger, my size stays. */
+  | { kind: "grow"; herLot: number; orders: string[] }
   /** Buy (+) or sell (−) this many to stay in proportion; 0 = nothing. */
   | { kind: "trade"; delta: number; target: number };
 
 /**
  * Keep my leg in proportion to her side: target = round(her shares × my entry shares ÷ her entry lot). Trims and
  * re-adds of hers even out instead of drifting, and late pieces of her entry order don't add shares.
- * `orders` are her order ids behind the new opening fills (empty when the fills aren't reported yet).
+ * `orders` are her orders behind the new opening fills (empty when the fills aren't reported yet). Orders that start
+ * within ENTRY_MERGE_MS of her first entry fill are part of the entry, so two fast clicks size like one order.
  */
-export function proportionalStep(was: number, is: number, held: number, entry: LegEntry | undefined, orders: string[]): LegStep {
+export function proportionalStep(was: number, is: number, held: number, entry: LegEntry | undefined, orders: HerOrderSeen[]): LegStep {
   if (is <= 0) return { kind: "trade", delta: -held, target: 0 };
   if (!entry || !(held > 0) || was <= 0) {
     if (is > was) return { kind: "open" };
     const target = Math.max(held - sellShares(held, was, is), 0);
     return { kind: "trade", delta: target - held, target };
   }
-  if (is > was && orders.length > 0 && orders.every((o) => o === entry.order || entry.order === null) && new Set(orders).size === 1) {
-    return { kind: "grow", herLot: is, order: orders[0] };
+  if (is > was && orders.length > 0) {
+    const known = new Set([...(entry.orders ?? []), ...(entry.order ? [entry.order] : [])]);
+    // An entry whose fill wasn't reported yet adopts the first order that shows up.
+    const adopt = known.size === 0 && new Set(orders.map((o) => o.id)).size === 1;
+    const inEntry = (o: HerOrderSeen) => known.has(o.id) || adopt || (entry.at !== undefined && o.at - entry.at <= ENTRY_MERGE_MS);
+    if (orders.every(inEntry)) return { kind: "grow", herLot: is, orders: [...new Set([...known, ...orders.map((o) => o.id)])] };
   }
   const target = Math.max(Math.round((is * entry.mine) / entry.herLot), 0);
   return { kind: "trade", delta: target - held, target };
@@ -232,6 +249,18 @@ export function legShouldHold(
   if (entry && held > 0) return { herSide, target: Math.max(Math.round((herSide * entry.mine) / entry.herLot), 0) };
   if (held > 0) return { herSide, target: held, bootstrap: { order: null, herLot: herSide, mine: held } };
   return { herSide, target: "open" };
+}
+
+// ---- My orders' outcome ----
+
+const DONE = new Set(["FILLED", "CANCELED", "REJECTED", "EXPIRED"]);
+
+/** From Schwab's order status: is it done, and how many of the shares sent never filled. */
+export function orderOutcome(status: string | undefined, sent: number, filled: number | undefined): { done: boolean; unfilled: number } {
+  const st = (status ?? "").toUpperCase();
+  if (!DONE.has(st)) return { done: false, unfilled: 0 };
+  if (st === "FILLED") return { done: true, unfilled: 0 };
+  return { done: true, unfilled: Math.max(sent - Math.max(filled ?? 0, 0), 0) };
 }
 
 // ---- Sizing ----
@@ -336,6 +365,10 @@ export function parseAlpacaPositions(rows: { symbol?: string; qty?: string | num
 
 export interface MirrorTrade {
   at: number;
+  /** Live orders: set once Schwab reports the order done (filled, or what didn't fill was handled). */
+  checked?: boolean;
+  /** Shares sent, when fewer filled (shares is then what filled). */
+  sent?: number;
   /** Economic side (a short sale is a SELL, a cover a BUY), which is what the P/L needs. */
   side: "BUY" | "SELL";
   /** The Schwab instruction sent (older trades: missing = side). */
@@ -469,6 +502,20 @@ export interface HerFill {
   symbol: string;
   side: string;
   qty: number;
+  /** Fill time (ms); 0 when unknown. */
+  at?: number;
+}
+
+/** Her orders behind these fills on one side of a symbol, each with its first fill time. */
+export function herOrdersIn(fills: HerFill[], symbol: string, long: boolean): HerOrderSeen[] {
+  const m = new Map<string, number>();
+  for (const f of fills) {
+    if (f.symbol !== symbol || (f.side.toLowerCase() === "buy") !== long) continue;
+    const id = f.orderId ?? f.id;
+    const at = f.at || Date.now();
+    m.set(id, Math.min(m.get(id) ?? Infinity, at));
+  }
+  return [...m].map(([id, at]) => ({ id, at }));
 }
 /** Per order of hers: shares filled so far, and shares the mirror has sized for it ("multiplier"). */
 export interface OrderTrack {
