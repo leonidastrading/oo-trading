@@ -27,6 +27,7 @@ export function MirrorPanel() {
   const [newTicker, setNewTicker] = useState("");
   const [cutoffDraft, setCutoffDraft] = useState<string | null>(null);
   const [flattenEverything, setFlattenEverything] = useState(false);
+  const [showSettings, setShowSettings] = usePref<boolean>("stocks.mirror.showSettings", true, (x) => typeof x === "boolean");
   const [collapsed, setCollapsed] = usePref<boolean>("stocks.collapsed.mirror", false, (x) => typeof x === "boolean");
   const load = useCallback(
     () =>
@@ -165,6 +166,17 @@ export function MirrorPanel() {
                 <span className="text-xs text-muted">Kill switch: pauses, cancels the mirror&apos;s open orders, then sells longs and covers shorts. Only authorized tickers.</span>
               </div>
 
+              <div className="rounded-lg border border-border/60 p-2">
+                <button type="button" onClick={() => setShowSettings(!showSettings)} className="flex w-full flex-wrap items-center gap-2 text-left text-sm">
+                  <span className="font-semibold text-ink-2">{showSettings ? "▾" : "▸"} ⚙ Settings</span>
+                  {!showSettings && (
+                    <span className="text-xs text-muted">
+                      {v.tickers.join(", ")} · {v.sizing} · cutoff {v.cutoff ?? "none"} · limit ±{v.extLimitPct}%
+                    </span>
+                  )}
+                </button>
+                {showSettings && (
+                  <div className="mt-2 space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-ink-2">Tickers:</span>
                 {v.tickers.map((t) => (
@@ -301,6 +313,10 @@ export function MirrorPanel() {
                 <span className="text-xs text-muted">
                   buy limit = ask + {v.extLimitPct}%, sell limit = bid − {v.extLimitPct}% (the worst price allowed, not the price paid; tighter may not fill in a fast move). Regular hours use market orders.
                 </span>
+              </div>
+
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
