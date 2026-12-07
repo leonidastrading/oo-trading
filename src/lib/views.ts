@@ -222,6 +222,11 @@ async function visiblePositions(positions: Position[]): Promise<Position[]> {
   return (await optionsOnly()) ? positions.filter((p) => p.assetType === "OPTION") : positions;
 }
 
+/** The fills Live/Today count: with the setting on, option trades only (stock trades such as the mirror's are left out). */
+async function visibleFills(fills: Fill[]): Promise<Fill[]> {
+  return (await optionsOnly()) ? fills.filter((f) => f.assetType === "OPTION") : fills;
+}
+
 /**
  * Max cache age: just under the poll interval while open. When closed, marks still move (after-hours and
  * overnight SPX option quotes), so data is refetched every 5 minutes while someone has the page open, and
@@ -267,13 +272,14 @@ export async function getLiveData(force = false): Promise<LiveData> {
     cachedFills(sessionDate, maxAge(policy.transactionsMs), allowForce),
   ]);
   for (const e of [acct.error, fills.error]) if (e && !meta.errors.includes(e)) meta.errors.push(e);
+  const fillList = await visibleFills(fills.data ?? []);
   const today = todayET(now);
   const positions = await visiblePositions(acct.data?.positions ?? []);
   const groups = groupSpreads(positions, today);
   const expiryDate = expiryFocusDate(now);
   const todays = groups.filter((g) => g.expiration === expiryDate);
 
-  const symbols = new Set(["$SPX", "$VIX", ...todays.map((g) => quoteSymbol(g.underlying)), ...settlementSymbols(positions, sessionDate, fills.data ?? [])]);
+  const symbols = new Set(["$SPX", "$VIX", ...todays.map((g) => quoteSymbol(g.underlying)), ...settlementSymbols(positions, sessionDate, fillList)]);
   const quotes = await cachedQuotes([...symbols], maxAge(policy.positionsMs), allowForce);
   if (quotes.error && quotes.error !== acct.error) meta.errors.push(quotes.error);
   const spx = quotes.data?.["$SPX"] ?? null;
@@ -297,13 +303,13 @@ export async function getLiveData(force = false): Promise<LiveData> {
   expiring.sort((a, b) => (a.underlying === "SPX" ? -1 : b.underlying === "SPX" ? 1 : a.underlying.localeCompare(b.underlying)));
 
   const b = acct.data?.balances;
-  const closes = realizedOn(fills.data ?? [], sessionDate);
-  const fee = feesOn(fills.data ?? [], sessionDate);
-  const expired = splitExpired(positions, fills.data ?? [], quotes.data, now);
+  const closes = realizedOn(fillList, sessionDate);
+  const fee = feesOn(fillList, sessionDate);
+  const expired = splitExpired(positions, fillList, quotes.data, now);
   const pl = acct.data
     ? {
         open: Math.round(expired.open.reduce((s, p) => s + p.plOpen, 0) * 100) / 100,
-        entries: countOpenEntries(fills.data ?? [], expired.open),
+        entries: countOpenEntries(fillList, expired.open),
         closed: Math.round((closes.reduce((s, c) => s + (c.realized ?? 0), 0) + expired.realized) * 100) / 100,
         expired: expired.realized,
         expiredPending: expired.orders.length > 0,
@@ -312,10 +318,10 @@ export async function getLiveData(force = false): Promise<LiveData> {
         feeRate: feePerContract(),
         unknownBasis: closes.filter((c) => c.realized === null).length,
         // Closed today: each closing order is a position, plus today's expired entries; legs counted per order/entry.
-        closedPositions: groupClosesByOrder(closes).length + countOpenEntries(fills.data ?? [], expired.pending),
+        closedPositions: groupClosesByOrder(closes).length + countOpenEntries(fillList, expired.pending),
         closedLegs:
           new Set(closes.map((c) => `${c.fill.orderId}|${c.fill.symbol}`)).size +
-          splitByEntry(expired.pending, openLots(fills.data ?? [])).length,
+          splitByEntry(expired.pending, openLots(fillList)).length,
       }
     : null;
   const fetchedAt = Math.min(acct.fetchedAt ?? Infinity, quotes.fetchedAt ?? Infinity);
@@ -324,7 +330,7 @@ export async function getLiveData(force = false): Promise<LiveData> {
   // Intraday day-P/L curve: one sample a minute while the market is open, from fresh data only.
   const dayFrom = etMidnightUtc(sessionDate).getTime() + session.openMin * 60_000;
   const dayTo = etMidnightUtc(sessionDate).getTime() + session.closeMin * 60_000;
-  const byEntry = splitByEntry(expired.open, openLots(fills.data ?? []), today);
+  const byEntry = splitByEntry(expired.open, openLots(fillList), today);
   const openGroups = groupSpreads(byEntry, today);
   // Day P/L of the trades: each open entry's change since the prior close, plus today's closed P/L. An entry
   // opened today counts its own open P/L (so with nothing carried overnight this is exactly Open + Closed);
@@ -414,7 +420,7 @@ export async function getTodayData(force = false): Promise<TodayData> {
   ]);
   for (const e of [fills.error, acct.error]) if (e && !meta.errors.includes(e)) meta.errors.push(e);
 
-  const allFills = fills.data ?? [];
+  const allFills = await visibleFills(fills.data ?? []);
   const closes = realizedOn(allFills, sessionDate);
   const allPositions = await visiblePositions(acct.data?.positions ?? []);
   const settleSymbols = settlementSymbols(allPositions, sessionDate, allFills);

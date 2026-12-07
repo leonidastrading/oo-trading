@@ -29,8 +29,9 @@ export function OptionsOnlySetting() {
         <span className="text-ink">Show option positions only</span>
       </label>
       <p className="text-xs text-muted">
-        On Live and Today, leave out cash-like holdings such as money-market ETFs (SGOV, USFR): they don&apos;t count in the Open P/L, the
-        position counts or Other positions. Your account balances aren&apos;t affected.
+        On Live and Today, leave out stocks and ETFs (the mirror&apos;s TQQQ/SQQQ trades, money-market funds such as SGOV): they don&apos;t
+        count in the Open or Closed P/L, Day P/L, the closed-trades chart and list, or Other positions. Your account balances aren&apos;t
+        affected.
       </p>
       {msg && <p className="text-xs text-muted">{msg}</p>}
     </div>
