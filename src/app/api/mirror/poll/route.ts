@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { requireKv } from "@/lib/apiGuard";
 import { mirrorCronAuthorized } from "@/lib/mirror/config";
-import { pollMirror } from "@/lib/mirror/engine";
+import { mirrorPaused, pollMirror } from "@/lib/mirror/engine";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 45;
@@ -17,6 +17,8 @@ async function handle(req: NextRequest) {
   }
   const missing = requireKv();
   if (missing) return missing;
+  // The Railway listener asks this every minute: when paused it closes Alpaca's stream until resumed.
+  if (req.nextUrl.searchParams.get("status") === "1") return NextResponse.json({ ok: true, paused: await mirrorPaused() });
   const r = await pollMirror(req.nextUrl.searchParams.get("source") === "stream" ? "stream" : "cron");
   return NextResponse.json(r, { status: r.ok || r.busy ? 200 : 500 });
 }

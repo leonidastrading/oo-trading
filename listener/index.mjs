@@ -57,20 +57,24 @@ async function trigger(why) {
 
 // ---- Alpaca trade_updates stream, with reconnects ----
 let backoff = 1000;
+let ws = null; // the open socket, if any
+let paused = false;
 function connect() {
-  const ws = new WebSocket(STREAM);
+  if (paused || ws) return;
+  const sock = new WebSocket(STREAM);
+  ws = sock;
   let alive = true;
   const ping = setInterval(() => {
-    if (!alive) return ws.terminate();
+    if (!alive) return sock.terminate();
     alive = false;
-    ws.ping();
+    sock.ping();
   }, 30_000);
-  ws.on("pong", () => (alive = true));
-  ws.on("open", () => {
+  sock.on("pong", () => (alive = true));
+  sock.on("open", () => {
     log(`connected to ${STREAM}`);
-    ws.send(JSON.stringify({ action: "auth", key: KEY, secret: SECRET }));
+    sock.send(JSON.stringify({ action: "auth", key: KEY, secret: SECRET }));
   });
-  ws.on("message", (raw) => {
+  sock.on("message", (raw) => {
     let msg;
     try {
       msg = JSON.parse(raw.toString());
@@ -81,13 +85,13 @@ function connect() {
       if (msg.data?.status === "authorized") {
         backoff = 1000;
         log("authorized; listening for trade_updates");
-        ws.send(JSON.stringify({ action: "listen", data: { streams: ["trade_updates"] } }));
+        sock.send(JSON.stringify({ action: "listen", data: { streams: ["trade_updates"] } }));
       } else {
         log("NOT authorized: check ALPACA_KEY_ID / ALPACA_SECRET_KEY");
       }
       return;
     }
-    if (msg.stream !== "trade_updates") return;
+    if (msg.stream !== "trade_updates" || paused) return;
     const ev = msg.data?.event;
     const o = msg.data?.order ?? {};
     if ((ev === "fill" || ev === "partial_fill") && SYMBOLS.has(o.symbol)) {
@@ -95,14 +99,38 @@ function connect() {
       void trigger(`${o.symbol} ${ev}`);
     }
   });
-  ws.on("close", (code) => {
+  sock.on("close", (code) => {
     clearInterval(ping);
+    if (ws === sock) ws = null;
+    if (paused) return log("stream closed: mirror paused on the dashboard");
     log(`stream closed (${code}); reconnecting in ${backoff / 1000}s`);
     setTimeout(connect, backoff);
     backoff = Math.min(backoff * 2, 60_000);
   });
-  ws.on("error", (e) => log(`stream error: ${e.message}`));
+  sock.on("error", (e) => log(`stream error: ${e.message}`));
+}
+
+// ---- Pause: every minute ask the dashboard; paused = close the stream, resumed = open it again. ----
+async function checkPaused() {
+  try {
+    const res = await fetch(`${POLL}?status=1`, { headers: { Authorization: `Bearer ${CRON}` }, signal: AbortSignal.timeout(15_000) });
+    const body = await res.json();
+    if (!res.ok || typeof body.paused !== "boolean") return; // unknown: keep things as they are
+    if (body.paused && !paused) {
+      paused = true;
+      log("mirror paused: disconnecting from Alpaca");
+      ws?.close();
+    } else if (!body.paused && paused) {
+      paused = false;
+      log("mirror resumed: reconnecting");
+      connect();
+    }
+  } catch (e) {
+    log(`status check failed: ${e.message}`);
+  }
 }
 
 log("mirror listener starting");
+await checkPaused();
 connect();
+setInterval(checkPaused, 60_000);

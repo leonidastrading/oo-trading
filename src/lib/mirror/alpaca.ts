@@ -43,6 +43,29 @@ export async function herFills(c: MirrorConfig, after: string | null): Promise<A
   return rows.filter((f) => f.symbol === "TQQQ" || f.symbol === "SQQQ");
 }
 
+/** Her account today: equity now and at the last close (Alpaca's last_equity). */
+export async function herAccount(c: MirrorConfig): Promise<{ equity: number; lastEquity: number }> {
+  const a = await alpacaGet<{ equity?: string; last_equity?: string }>(c, "/v2/account");
+  return { equity: Number(a.equity), lastEquity: Number(a.last_equity) };
+}
+
+export interface HerHistory {
+  timestamp: number[];
+  equity: (number | null)[];
+  profit_loss: (number | null)[];
+  base_value?: number;
+}
+
+/** Her portfolio history (Alpaca): e.g. period 1D / timeframe 1Min for today's curve, 1M / 1D for the week. */
+export async function herHistory(c: MirrorConfig, period: string, timeframe: string): Promise<HerHistory> {
+  const q = new URLSearchParams({ period, timeframe });
+  if (timeframe !== "1D") {
+    q.set("intraday_reporting", "extended_hours");
+    q.set("pnl_reset", "per_day");
+  }
+  return alpacaGet<HerHistory>(c, `/v2/account/portfolio/history?${q}`);
+}
+
 // ---- Local test double (MIRROR_ALPACA_MOCK=1): her positions come from the store key mirror:mock:positions,
 // e.g. "TQQQ:100,SQQQ:-20", so a test can change them between polls. Never used in production.
 async function mockAlpaca(path: string): Promise<unknown> {
@@ -55,5 +78,12 @@ async function mockAlpaca(path: string): Promise<unknown> {
         return { symbol, qty, side: Number(qty) < 0 ? "short" : "long", current_price: symbol === "TQQQ" ? "80" : "20" };
       });
   }
+  if (path.startsWith("/v2/account/portfolio/history")) {
+    const now = Math.floor(Date.now() / 1000);
+    if (path.includes("timeframe=1D")) return { timestamp: [now - 10 * 86400, now - 3 * 86400, now], equity: [100000, 100400, 100650], profit_loss: [0, 400, 250], base_value: 100000 };
+    const ts = Array.from({ length: 30 }, (_, i) => now - (29 - i) * 300);
+    return { timestamp: ts, equity: ts.map((_, i) => 100400 + i * 8), profit_loss: ts.map((_, i) => i * 8 - 20), base_value: 100400 };
+  }
+  if (path === "/v2/account") return { equity: "100650", last_equity: "100400" };
   return [];
 }

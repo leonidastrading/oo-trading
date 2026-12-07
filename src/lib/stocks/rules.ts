@@ -534,6 +534,8 @@ export interface StockQuote {
   description?: string | null;
   shortable: boolean | null;
   hardToBorrow: boolean | null;
+  /** Previous session close, when Schwab sends it. */
+  prevClose?: number | null;
 }
 
 export interface CheckContext {

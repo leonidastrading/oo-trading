@@ -42,10 +42,17 @@ export interface DiffResult {
   notes: string[];
 }
 
-/** The symbol a leg trades: her long -> the opposite ETF; her short -> the same ETF. */
-export const legSymbol = (leg: LegKey): MirrorSymbol => {
+/** invert: take the other side of her trades. copy: take the same side. */
+export type Direction = "invert" | "copy";
+
+/**
+ * The symbol a leg trades. Invert: her long -> the opposite ETF, her short -> the same ETF. Copy: her long ->
+ * the same ETF, her short -> the opposite ETF (the same bet without shorting anything in my account).
+ */
+export const legSymbol = (leg: LegKey, dir: Direction = "invert"): MirrorSymbol => {
   const her = leg.slice(0, 4) as MirrorSymbol;
-  return leg.endsWith("+") ? OPPOSITE[her] : her;
+  const long = leg.endsWith("+");
+  return long === (dir === "invert") ? OPPOSITE[her] : her;
 };
 
 /** Shares to sell when her side shrinks from prev to now: the same fraction of the leg (all of it at 0). */
@@ -60,7 +67,7 @@ export function sellShares(legShares: number, prev: number, now: number): number
  * first run: everything becomes the baseline. A symbol missing from `prev` is new: baseline, no trade.
  * Sells come before buys so a flip frees the old leg first.
  */
-export function diffPositions(prev: Positions | null, now: Positions, legs: Legs): DiffResult {
+export function diffPositions(prev: Positions | null, now: Positions, legs: Legs, direction: Direction = "invert"): DiffResult {
   const sells: Intent[] = [];
   const buys: Intent[] = [];
   const baselined: MirrorSymbol[] = [];
@@ -78,7 +85,7 @@ export function diffPositions(prev: Positions | null, now: Positions, legs: Legs
       const is = dir === "+" ? Math.max(n, 0) : Math.max(-n, 0);
       if (was === is) continue;
       const leg = `${s}${dir}` as LegKey;
-      const symbol = legSymbol(leg);
+      const symbol = legSymbol(leg, direction);
       const what = dir === "+" ? "long" : "short";
       if (is > was) {
         buys.push({ leg, side: "BUY", symbol, shares: null, herShares: is - was, herSymbol: s, why: `her ${what} ${s} ${was} → ${is}` });
@@ -94,12 +101,14 @@ export function diffPositions(prev: Positions | null, now: Positions, legs: Legs
 
 // ---- Sizing ----
 
-export type SizingMode = "shares" | "match" | "fixed_dollars";
+export type SizingMode = "shares" | "multiplier" | "match" | "fixed_dollars";
 
 export interface SizingConfig {
   mode: SizingMode;
   shares: number;
   ratio: number;
+  /** "multiplier": my shares = her added shares × this. */
+  multiplier: number;
   fixedDollars: number;
   maxOrderDollars: number;
   maxPositionDollars: number;
@@ -113,6 +122,7 @@ export function sizeBuy(c: SizingConfig, ask: number, herShares: number, herPric
   if (!(ask > 0)) return { shares: 0, why: "no ask price" };
   let shares: number;
   if (c.mode === "shares") shares = Math.floor(c.shares);
+  else if (c.mode === "multiplier") shares = Math.floor(herShares * c.multiplier + 1e-9);
   else if (c.mode === "match") {
     if (!herPrice || !(herPrice > 0)) return { shares: 0, why: "no fill price of hers to match" };
     shares = Math.floor((herShares * herPrice * c.ratio) / ask);
@@ -173,4 +183,45 @@ export function parseAlpacaPositions(rows: { symbol?: string; qty?: string | num
   // Missing = 0: both symbols are always reported.
   for (const s of MIRROR_SYMBOLS) out[s] ??= 0;
   return out;
+}
+
+// ---- P/L of the mirror's own trades ----
+
+export interface MirrorTrade {
+  at: number;
+  side: "BUY" | "SELL";
+  symbol: MirrorSymbol;
+  shares: number;
+  /** Fill price estimate: the ask (buy) / bid (sell) when sent, or the limit price in extended hours. */
+  price: number;
+  dry: boolean;
+  leg: LegKey;
+  why: string;
+  orderId?: string | null;
+}
+
+/**
+ * P/L since `since` of the shares the mirror traded: shares held at `since` count from the previous close,
+ * shares traded after it from their trade price, everything marked at `last`.
+ */
+export function pnlSince(trades: MirrorTrade[], since: number, last: Partial<Record<MirrorSymbol, number>>, prevClose: Partial<Record<MirrorSymbol, number | null>>): number {
+  let pl = 0;
+  for (const sym of MIRROR_SYMBOLS) {
+    const mine = trades.filter((t) => t.symbol === sym).sort((a, b) => a.at - b.at);
+    let qty = 0;
+    let cash = 0;
+    let start = 0;
+    for (const t of mine) {
+      const q = t.side === "BUY" ? t.shares : -t.shares;
+      if (t.at < since) start += q;
+      else cash -= q * t.price;
+      qty += q;
+    }
+    const px = last[sym];
+    if (!qty && !start && !cash) continue;
+    const mark = px ?? mine[mine.length - 1].price;
+    const base = prevClose[sym] ?? mark;
+    pl += qty * mark - start * base + cash;
+  }
+  return Math.round(pl * 100) / 100;
 }

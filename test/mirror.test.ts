@@ -2,13 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   diffPositions,
   emptyLegs,
+  legSymbol,
   limitPrice,
   marketSession,
   mirrorOrder,
   parseAlpacaPositions,
+  pnlSince,
   sellShares,
   sizeBuy,
   type Legs,
+  type MirrorTrade,
   type SizingConfig,
 } from "../src/lib/mirror/logic";
 
@@ -73,7 +76,7 @@ describe("inverse mirror: diff and legs", () => {
 });
 
 describe("inverse mirror: sizing and caps", () => {
-  const c: SizingConfig = { mode: "shares", shares: 1, ratio: 1, fixedDollars: 500, maxOrderDollars: 1000, maxPositionDollars: 5000 };
+  const c: SizingConfig = { mode: "shares", shares: 1, ratio: 1, multiplier: 1, fixedDollars: 500, maxOrderDollars: 1000, maxPositionDollars: 5000 };
   it("shares mode buys the set number", () => {
     expect(sizeBuy(c, 50, 40, null, 0).shares).toBe(1);
     expect(sizeBuy({ ...c, shares: 3 }, 50, 40, null, 0).shares).toBe(3);
@@ -114,5 +117,40 @@ describe("inverse mirror: market hours and orders", () => {
   });
   it("reads Alpaca positions (string qty, negative short, missing = 0)", () => {
     expect(parseAlpacaPositions([{ symbol: "TQQQ", qty: "-12", side: "short" }, { symbol: "AAPL", qty: "5" }])).toEqual({ TQQQ: -12, SQQQ: 0 });
+  });
+});
+
+describe("copy direction", () => {
+  it("her long X → buy X; her short X → buy the opposite", () => {
+    expect(legSymbol("TQQQ+", "copy")).toBe("TQQQ");
+    expect(legSymbol("TQQQ-", "copy")).toBe("SQQQ");
+    expect(legSymbol("SQQQ+", "copy")).toBe("SQQQ");
+    expect(legSymbol("SQQQ-", "copy")).toBe("TQQQ");
+    expect(legSymbol("TQQQ+")).toBe("SQQQ");
+    const [buy] = diffPositions({ TQQQ: 0, SQQQ: 0 }, { TQQQ: 40, SQQQ: 0 }, emptyLegs(), "copy").intents;
+    expect(buy).toMatchObject({ side: "BUY", symbol: "TQQQ", leg: "TQQQ+" });
+    const [sell] = diffPositions({ TQQQ: 40, SQQQ: 0 }, { TQQQ: 20, SQQQ: 0 }, { ...emptyLegs(), "TQQQ+": 6 }, "copy").intents;
+    expect(sell).toMatchObject({ side: "SELL", symbol: "TQQQ", shares: 3 });
+  });
+});
+
+describe("multiplier sizing", () => {
+  const c: SizingConfig = { mode: "multiplier", shares: 1, ratio: 1, multiplier: 0.5, fixedDollars: 500, maxOrderDollars: 1000, maxPositionDollars: 5000 };
+  it("her added shares × multiplier, rounded down, still capped", () => {
+    expect(sizeBuy(c, 20, 10, null, 0).shares).toBe(5);
+    expect(sizeBuy(c, 20, 1, null, 0).shares).toBe(0);
+    expect(sizeBuy({ ...c, multiplier: 3 }, 20, 100, null, 0).shares).toBe(50); // $1000 per order cap
+    expect(sizeBuy({ ...c, multiplier: 1.1 }, 20, 10, null, 0).shares).toBe(11);
+  });
+});
+
+describe("pnlSince", () => {
+  const T = (at: number, side: "BUY" | "SELL", shares: number, price: number, symbol: "TQQQ" | "SQQQ" = "SQQQ"): MirrorTrade => ({ at, side, symbol, shares, price, dry: true, leg: "TQQQ+", why: "" });
+  it("trades today count from their price; older shares from the previous close", () => {
+    expect(pnlSince([T(100, "BUY", 10, 20)], 50, { SQQQ: 21 }, { SQQQ: 19 })).toBe(10);
+    expect(pnlSince([T(10, "BUY", 10, 18)], 50, { SQQQ: 21 }, { SQQQ: 19 })).toBe(20);
+    // bought 10 @ 20, sold 4 @ 22, 6 left at 21: +8 realized + 6 unrealized
+    expect(pnlSince([T(100, "BUY", 10, 20), T(200, "SELL", 4, 22)], 50, { SQQQ: 21 }, { SQQQ: 19 })).toBe(14);
+    expect(pnlSince([], 50, { SQQQ: 21 }, {})).toBe(0);
   });
 });

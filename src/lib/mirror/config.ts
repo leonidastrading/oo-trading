@@ -33,7 +33,7 @@ export function mirrorConfig(): MirrorConfig {
   const missing = ["ALPACA_KEY_ID", "ALPACA_SECRET_KEY", "CRON_SECRET"].filter((k) => !process.env[k]);
   if (missing.length) throw new MirrorConfigError(`Missing env var${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}`);
   const sizingRaw = (process.env.MIRROR_SIZING || "shares").trim();
-  if (!["shares", "match", "fixed_dollars"].includes(sizingRaw)) throw new MirrorConfigError(`MIRROR_SIZING must be shares, match or fixed_dollars (got "${sizingRaw}")`);
+  if (!["shares", "multiplier", "match", "fixed_dollars"].includes(sizingRaw)) throw new MirrorConfigError(`MIRROR_SIZING must be shares, multiplier, match or fixed_dollars (got "${sizingRaw}")`);
   const modeRaw = (process.env.MIRROR_MODE || "dry_run").trim();
   if (!MIRROR_MODES.includes(modeRaw as MirrorMode)) throw new MirrorConfigError(`MIRROR_MODE must be dry_run, approve or auto (got "${modeRaw}")`);
   const enabledRaw = (process.env.MIRROR_ENABLED ?? "true").trim().toLowerCase();
@@ -50,6 +50,7 @@ export function mirrorConfig(): MirrorConfig {
       mode: sizingRaw as SizingMode,
       shares: num("MIRROR_SHARES", 1, { int: true, min: 1 }),
       ratio: num("MIRROR_RATIO", 1, { min: 0 }),
+      multiplier: num("MIRROR_MULTIPLIER", 1, { min: 0 }),
       fixedDollars: num("MIRROR_FIXED_DOLLARS", 500, { min: 0 }),
       maxOrderDollars: num("MAX_ORDER_DOLLARS", 1000, { min: 0 }),
       maxPositionDollars: num("MAX_POSITION_DOLLARS", 5000, { min: 0 }),

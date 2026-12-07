@@ -3,16 +3,12 @@
 import { useCallback, useEffect, useState } from "react";
 import type { MirrorView } from "@/lib/mirror/engine";
 import { LEG_KEYS, legSymbol, type LegKey } from "@/lib/mirror/logic";
+import { MirrorPnlCard } from "./MirrorPnlCard";
 import { formatDateTimeET } from "@/lib/time";
 import { usePref } from "./usePref";
 
 const MODE_LABEL: Record<string, string> = { dry_run: "Dry run", approve: "Approve each", auto: "Auto" };
-const LEG_HELP: Record<LegKey, string> = {
-  "TQQQ+": "her long TQQQ → my SQQQ",
-  "TQQQ-": "her short TQQQ → my TQQQ",
-  "SQQQ+": "her long SQQQ → my TQQQ",
-  "SQQQ-": "her short SQQQ → my SQQQ",
-};
+const legHelp = (k: LegKey, dir: "invert" | "copy") => `her ${k.endsWith("+") ? "long" : "short"} ${k.slice(0, 4)} → my ${legSymbol(k, dir)}`;
 const inputCls = "w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-sm text-ink";
 const qty = (v: number | undefined | null) => (v === undefined || v === null ? "—" : v > 0 ? `long ${v}` : v < 0 ? `short ${-v}` : "0");
 
@@ -28,6 +24,7 @@ export function MirrorPanel() {
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [legDraft, setLegDraft] = useState<Record<string, string> | null>(null);
+  const [sizeDraft, setSizeDraft] = useState<{ mode: "one" | "shares" | "multiplier" | "env"; shares: string; multiplier: string } | null>(null);
   const [collapsed, setCollapsed] = usePref<boolean>("stocks.collapsed.mirror", false, (x) => typeof x === "boolean");
   const load = useCallback(
     () =>
@@ -54,6 +51,34 @@ export function MirrorPanel() {
     setBusy(false);
     void load();
   };
+  const setDirection = async (direction: "invert" | "copy" | "paused") => {
+    if (!v) return;
+    if (direction === "copy" && !confirm("Copy her trades: her long TQQQ → I buy TQQQ, her short TQQQ → I buy SQQQ (and the same with SQQQ). Switch to Copy?")) return;
+    if (direction === "invert" && v.direction !== "invert" && !confirm("Invert her trades: her long TQQQ → I buy SQQQ, her short TQQQ → I buy TQQQ. Switch to Invert?")) return;
+    setBusy(true);
+    setMsg(null);
+    let r = (await act({ action: "direction", direction })) as { ok: boolean; error?: string; legsOpen?: boolean };
+    if (!r.ok && r.legsOpen) {
+      if (confirm(`${r.error}.\n\nSwitch anyway? Those shares stay in your Schwab account but the mirror stops managing them (sell them yourself if you want out).`)) {
+        r = await act({ action: "direction", direction, resetLegs: true });
+      } else r = { ok: false, error: "Not switched" };
+    }
+    setMsg(r.ok ? (direction === "paused" ? "Paused: nothing is watched or placed" : `Now: ${direction} her trades`) : (r.error ?? "Failed"));
+    setBusy(false);
+    void load();
+  };
+  const saveSizing = () => {
+    if (!sizeDraft) return;
+    const sizing =
+      sizeDraft.mode === "env"
+        ? null
+        : sizeDraft.mode === "one"
+          ? { mode: "shares", shares: 1 }
+          : sizeDraft.mode === "shares"
+            ? { mode: "shares", shares: Number(sizeDraft.shares) }
+            : { mode: "multiplier", multiplier: Number(sizeDraft.multiplier) };
+    void run({ action: "sizing", sizing }, "Size saved").then(() => setSizeDraft(null));
+  };
   const setMode = (mode: string) => {
     if (mode === "auto" && !confirm("Auto places REAL orders in your Schwab account as soon as she trades. Switch to Auto?")) return;
     if (mode === "approve" && !confirm("Approve mode queues REAL orders for you to approve. Switch to Approve?")) return;
@@ -63,7 +88,7 @@ export function MirrorPanel() {
     <section className="card space-y-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-bold text-accent">
-          Inverse mirror (TQQQ / SQQQ)
+          Mirror her trades (TQQQ / SQQQ)
           <button type="button" onClick={() => setCollapsed(!collapsed)} className="ml-2 rounded-md border border-border px-2 py-0.5 align-middle text-xs font-normal text-ink-2">
             {collapsed ? "▸ Show" : "▾ Hide"}
           </button>
@@ -87,6 +112,80 @@ export function MirrorPanel() {
                 {!v.liveSwitch && <span className="text-warn"> · server live switch (STOCK_LIVE_TRADING) is off: real orders are blocked</span>}
               </div>
 
+              {v.paused && <div className="rounded-lg border border-warn/60 bg-warn/10 p-2 text-sm text-warn">Paused: her account is not watched, nothing is placed, and the Railway listener disconnects within a minute.</div>}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-ink-2">Her trades:</span>
+                {(
+                  [
+                    ["invert", "Invert"],
+                    ["copy", "Copy"],
+                    ["paused", "⏸ Pause all"],
+                  ] as const
+                ).map(([k, label]) => {
+                  const on = k === "paused" ? v.paused : !v.paused && v.direction === k;
+                  return (
+                    <button
+                      key={k}
+                      disabled={busy}
+                      onClick={() => !on && void setDirection(k)}
+                      className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${on ? (k === "paused" ? "bg-warn text-page" : "bg-accent text-page") : "border border-border text-ink-2"}`}
+                    >
+                      {v.paused && k !== "paused" && v.direction === k ? `▶ Resume ${label.toLowerCase()}` : label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-ink-2">My size:</span>
+                {sizeDraft ? (
+                  <>
+                    {(
+                      [
+                        ["one", "1 share"],
+                        ["shares", "shares"],
+                        ["multiplier", "× her shares"],
+                        ["env", "env default"],
+                      ] as const
+                    ).map(([k, label]) => (
+                      <label key={k} className="flex items-center gap-1 text-sm">
+                        <input type="radio" checked={sizeDraft.mode === k} onChange={() => setSizeDraft({ ...sizeDraft, mode: k })} />
+                        {k === "shares" ? (
+                          <input className={`${inputCls} w-20`} inputMode="numeric" value={sizeDraft.shares} onFocus={() => setSizeDraft({ ...sizeDraft, mode: "shares" })} onChange={(e) => setSizeDraft({ ...sizeDraft, mode: "shares", shares: e.target.value })} />
+                        ) : k === "multiplier" ? (
+                          <input className={`${inputCls} w-20`} inputMode="decimal" value={sizeDraft.multiplier} onFocus={() => setSizeDraft({ ...sizeDraft, mode: "multiplier" })} onChange={(e) => setSizeDraft({ ...sizeDraft, mode: "multiplier", multiplier: e.target.value })} />
+                        ) : null}
+                        {label}
+                      </label>
+                    ))}
+                    <button disabled={busy} className="rounded-lg bg-accent px-2 py-1 text-xs font-semibold text-page" onClick={saveSizing}>
+                      Save
+                    </button>
+                    <button className="rounded-lg border border-border px-2 py-1 text-xs" onClick={() => setSizeDraft(null)}>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <b className="text-sm">{v.sizing}</b>
+                    {!v.sizingChoice && <span className="text-xs text-muted">(from MIRROR_SIZING)</span>}
+                    <button
+                      className="text-xs text-accent underline"
+                      onClick={() => {
+                        const c = v.sizingChoice;
+                        setSizeDraft({
+                          mode: !c ? "env" : c.mode === "multiplier" ? "multiplier" : c.shares === 1 ? "one" : "shares",
+                          shares: c?.mode === "shares" ? String(c.shares) : "5",
+                          multiplier: c?.mode === "multiplier" ? String(c.multiplier) : "1",
+                        });
+                      }}
+                    >
+                      Change
+                    </button>
+                    <span className="text-xs text-muted">applies to each time she adds; sells always take the same fraction she sold</span>
+                  </>
+                )}
+              </div>
+
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-ink-2">Mode{v.modeSource === "env" ? " (from MIRROR_MODE)" : ""}:</span>
                 {(["dry_run", "approve", "auto"] as const).map((m) => (
@@ -100,7 +199,7 @@ export function MirrorPanel() {
                   </button>
                 ))}
                 <span className="text-xs text-muted">
-                  {v.sizing} · {v.caps} · today {v.ordersToday}
+                  {v.caps} · today {v.ordersToday}
                   {v.maxOrdersPerDay !== null ? `/${v.maxOrdersPerDay}` : ""} orders
                 </span>
               </div>
@@ -160,8 +259,8 @@ export function MirrorPanel() {
                   <div className="text-xs uppercase tracking-wide text-muted">Mirror legs (shares it opened)</div>
                   {LEG_KEYS.map((k) => (
                     <div key={k} className="flex items-center justify-between gap-2">
-                      <span title={LEG_HELP[k]}>
-                        {k} <span className="text-xs text-muted">({legSymbol(k)})</span>
+                      <span title={legHelp(k, v.direction)}>
+                        {k} <span className="text-xs text-muted">({legSymbol(k, v.direction)})</span>
                       </span>
                       {legDraft ? (
                         <input className={`${inputCls} w-20`} inputMode="numeric" value={legDraft[k] ?? ""} onChange={(e) => setLegDraft({ ...legDraft, [k]: e.target.value })} />
@@ -196,6 +295,8 @@ export function MirrorPanel() {
                 </div>
               </div>
 
+              <MirrorPnlCard />
+
               <details className="text-xs" open>
                 <summary className="cursor-pointer text-ink-2">Log ({v.log.length})</summary>
                 <ul className="mt-1 max-h-72 space-y-0.5 overflow-y-auto">
@@ -208,7 +309,7 @@ export function MirrorPanel() {
                 </ul>
               </details>
               <p className="text-xs text-muted">
-                Her long TQQQ → I buy SQQQ; her short TQQQ → I buy TQQQ (and the same with SQQQ). When she reduces, the mirror sells the same fraction of the
+                {v.direction === "invert" ? "Invert: her long TQQQ → I buy SQQQ; her short TQQQ → I buy TQQQ" : "Copy: her long TQQQ → I buy TQQQ; her short TQQQ → I buy SQQQ"} (and the same with SQQQ). When she reduces, the mirror sells the same fraction of the
                 shares it bought for that leg, never more than Schwab says I hold, and never my other TQQQ/SQQQ shares. Runs within seconds of her fill when the Railway listener is up; the every-minute check is the backup.
               </p>
             </>

@@ -15,7 +15,7 @@ export function mockResponse(path: string): unknown {
 
   if (path.startsWith("/marketdata/v1/quotes")) {
     const stock = (lastPrice: number, isShortable: boolean, isHardToBorrow: boolean, description: string) => ({
-      quote: { lastPrice, bidPrice: lastPrice - 0.02, askPrice: lastPrice + 0.02 },
+      quote: { lastPrice, bidPrice: lastPrice - 0.02, askPrice: lastPrice + 0.02, closePrice: Math.round(lastPrice * 0.98 * 100) / 100 },
       reference: { description, isShortable, isHardToBorrow },
     });
     return {

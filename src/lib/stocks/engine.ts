@@ -194,7 +194,7 @@ export async function stockQuotes(symbols: string[]): Promise<Record<string, Sto
   type Raw = Record<
     string,
     {
-      quote?: { lastPrice?: number; bidPrice?: number; askPrice?: number; mark?: number };
+      quote?: { lastPrice?: number; bidPrice?: number; askPrice?: number; mark?: number; closePrice?: number };
       reference?: { description?: string; isShortable?: boolean; isHardToBorrow?: boolean };
     }
   >;
@@ -207,6 +207,7 @@ export async function stockQuotes(symbols: string[]): Promise<Record<string, Sto
       last: r.quote.lastPrice ?? r.quote.mark ?? null,
       bid: r.quote.bidPrice ?? null,
       ask: r.quote.askPrice ?? null,
+      prevClose: r.quote.closePrice ?? null,
       description: r.reference?.description ?? null,
       shortable: typeof r.reference?.isShortable === "boolean" ? r.reference.isShortable : null,
       hardToBorrow: typeof r.reference?.isHardToBorrow === "boolean" ? r.reference.isHardToBorrow : null,
