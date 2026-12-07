@@ -6,6 +6,7 @@ import { kv } from "../kv";
 import { tokenStatus } from "../schwab/tokens";
 import { schwabOrder } from "../schwab/trading";
 import { heldStocks, stockQuotes, tradingAccount, type TradingAccount } from "../stocks/engine";
+import { cachedMinuteBars } from "../schwab/data";
 import { etParts } from "../time";
 import { herAccount, herFills, herHistory, herPositions, type HerDetail } from "./alpaca";
 import { MirrorConfigError, mirrorConfig, MIRROR_MODES, type MirrorConfig, type MirrorMode } from "./config";
@@ -43,6 +44,9 @@ import {
   herOrdersIn,
   orderOutcome,
   ENTRY_MERGE_MS,
+  pointsCurve,
+  type PtFill,
+  type PricePoint,
   type LegEntry,
 } from "./logic";
 
@@ -1158,8 +1162,14 @@ export interface PnlPoint {
   t: number;
   pl: number;
 }
+export interface PtPoint {
+  t: number;
+  pts: number;
+}
 export interface MirrorPnl {
   kind: PnlKind;
+  /** Points collected today (P/L per share of each trade), hers and mine. */
+  points: { her: PtPoint[]; mine: PtPoint[]; error: string | null };
   mine: { today: number | null; week: number | null; trades: (MirrorTrade & { diff: FillDiff })[]; curve: PnlPoint[]; error: string | null };
   her: { today: number | null; symbolsToday: number | null; week: number | null; fills: { at: number; side: string; qty: number; symbol: string; price: number }[]; curve: PnlPoint[]; error: string | null };
 }
@@ -1215,7 +1225,28 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
       her.error = (e as Error).message;
     }
   }
-  return { kind, mine, her };
+  // Points: both sides' fills today, marked with 1-minute bar closes and the current marks.
+  const points: MirrorPnl["points"] = { her: [], mine: [], error: null };
+  try {
+    const myFills: PtFill[] = mine.trades.filter((t) => t.shares > 0).map((t) => ({ at: t.at, symbol: t.symbol, buy: t.side === "BUY", qty: t.shares, price: t.price }));
+    const herPt: PtFill[] = her.fills.map((f) => ({ at: f.at, symbol: f.symbol, buy: f.side.toLowerCase() === "buy", qty: f.qty, price: f.price }));
+    const syms = [...new Set([...myFills, ...herPt].map((f) => f.symbol))];
+    const bars: Record<string, PricePoint[]> = {};
+    await Promise.all(
+      syms.map(async (sym) => {
+        // A bar's close is the price at the end of its minute.
+        const b = (await cachedMinuteBars(sym, date, 60_000)).data ?? [];
+        bars[sym] = b.map((x) => ({ t: x.time * 1000 + 60_000, p: x.close }));
+      }),
+    );
+    const now = Date.now();
+    const last = mk?.last ?? {};
+    points.mine = pointsCurve(myFills, bars, now, last);
+    points.her = pointsCurve(herPt, bars, now, last);
+  } catch (e) {
+    points.error = (e as Error).message;
+  }
+  return { kind, mine, her, points };
 }
 
 /** Local testing only (MIRROR_ALPACA_MOCK=1): set the fake Alpaca positions, e.g. "TQQQ:100,SQQQ:-20". */

@@ -6,6 +6,7 @@ import type { MirrorPnl, PnlPoint } from "@/lib/mirror/engine";
 import { money, plClass } from "./format";
 
 const timeET = (ms: number) => new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }).format(new Date(ms));
+const pts = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(2)}`;
 const compact = (v: number) => (Math.abs(v) >= 1000 ? `${v < 0 ? "−" : ""}$${(Math.abs(v) / 1000).toFixed(1)}k` : money(v));
 /** The curve's value at time t (the last point at or before it). */
 const at = (curve: PnlPoint[], t: number) => {
@@ -61,6 +62,9 @@ export function MirrorPnlCard() {
   const herCurve = clip(d.her.curve);
   const myCurve = clip(d.mine.curve);
   const hasChart = myCurve.length > 1 || herCurve.length > 1;
+  const herPts = d.points?.her ?? [];
+  const myPts = d.points?.mine ?? [];
+  const lastPts = (c: { pts: number }[]) => (c.length ? c[c.length - 1].pts : null);
 
   return (
     <div className="space-y-3">
@@ -103,6 +107,42 @@ export function MirrorPnlCard() {
         </div>
       ) : (
         <div className="text-sm text-muted">No curve yet today: it fills in once a minute while the market is open and there are trades or positions.</div>
+      )}
+      {(herPts.length > 1 || myPts.length > 1) && (
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+            <span className="font-semibold text-ink-2">Points today (P/L per share)</span>
+            <span>
+              <span className="text-muted">her </span>
+              <span className={plClass(lastPts(herPts) ?? 0)}>{lastPts(herPts) === null ? "—" : pts(lastPts(herPts)!)}</span>
+              <span className="text-muted"> · me </span>
+              <span className={plClass(lastPts(myPts) ?? 0)}>{lastPts(myPts) === null ? "—" : pts(lastPts(myPts)!)}</span>
+            </span>
+          </div>
+          <div className="h-56 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart margin={{ top: 10, right: 12, bottom: 4, left: 4 }}>
+                <CartesianGrid stroke="var(--axis)" strokeOpacity={0.3} vertical={false} />
+                <XAxis dataKey="t" type="number" domain={["dataMin", "dataMax"]} scale="time" tickFormatter={timeET} tick={{ fill: "var(--muted)", fontSize: 11 }} tickLine={false} axisLine={{ stroke: "var(--axis)" }} allowDuplicatedCategory={false} />
+                <YAxis tickFormatter={pts} tick={{ fill: "var(--muted)", fontSize: 11 }} tickLine={false} axisLine={false} width={56} />
+                <ReferenceLine y={0} stroke="var(--axis)" />
+                <Tooltip
+                  contentStyle={{ background: "var(--surface-2)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }}
+                  labelStyle={{ color: "var(--ink-2)" }}
+                  labelFormatter={(t) => timeET(Number(t))}
+                  formatter={(v, name) => [`${pts(Number(v))} pts`, name]}
+                />
+                <Legend wrapperStyle={{ fontSize: 12 }} />
+                <Line data={herPts} dataKey="pts" name="Her points" type="linear" stroke="#a78bfa" strokeWidth={2} dot={false} isAnimationActive={false} />
+                <Line data={myPts} dataKey="pts" name="My points" type="linear" stroke="#38bdf8" strokeWidth={2} dot={false} isAnimationActive={false} />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="text-xs text-muted">
+            Each trade&apos;s P/L ÷ its size (the most shares held in it), added up through the day, so her 1,040 shares and my 1 compare
+            directly. Marked with 1-minute closes{d.points?.error ? ` (${d.points.error})` : ""}.
+          </div>
+        </div>
       )}
       {d.mine.trades.length > 0 && (
         <div className="overflow-x-auto">

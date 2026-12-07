@@ -263,6 +263,80 @@ export function orderOutcome(status: string | undefined, sent: number, filled: n
   return { done: true, unfilled: Math.max(sent - Math.max(filled ?? 0, 0), 0) };
 }
 
+// ---- Points (P/L per share) ----
+
+export interface PtFill {
+  at: number;
+  symbol: string;
+  buy: boolean;
+  qty: number;
+  price: number;
+}
+export interface PricePoint {
+  t: number;
+  p: number;
+}
+
+/**
+ * Points collected over time: each trade's P/L divided by its size (the most shares held in it), so a 1,040-share
+ * trade and a 1-share trade compare directly. Realized points from exits plus open points marked at the latest
+ * price (1-minute bar closes, fills, and `endPrices` at `end`). Positions are assumed flat before the first fill.
+ */
+export function pointsCurve(fills: PtFill[], prices: Record<string, PricePoint[]>, end: number, endPrices: Record<string, number> = {}): { t: number; pts: number }[] {
+  const fs = fills.filter((f) => f.qty > 0 && f.price > 0).sort((a, b) => a.at - b.at);
+  if (!fs.length) return [];
+  const start = fs[0].at;
+  const times = new Set<number>(fs.map((f) => f.at));
+  for (const sym of new Set(fs.map((f) => f.symbol))) for (const pp of prices[sym] ?? []) if (pp.t > start && pp.t < end) times.add(pp.t);
+  times.add(end);
+  const st = new Map<string, { qty: number; avg: number; lot: number; realized: number; px: number }>();
+  const get = (sym: string) => st.get(sym) ?? (st.set(sym, { qty: 0, avg: 0, lot: 0, realized: 0, px: 0 }), st.get(sym)!);
+  const cursor: Record<string, number> = {};
+  let fi = 0;
+  const out: { t: number; pts: number }[] = [];
+  for (const t of [...times].sort((a, b) => a - b)) {
+    // Prices up to t.
+    for (const [sym, s] of st) {
+      const pp = prices[sym] ?? [];
+      let i = cursor[sym] ?? 0;
+      while (i < pp.length && pp[i].t <= t) s.px = pp[i++].p;
+      cursor[sym] = i;
+    }
+    while (fi < fs.length && fs[fi].at <= t) {
+      const f = fs[fi++];
+      const s = get(f.symbol);
+      const pp = prices[f.symbol] ?? [];
+      let i = cursor[f.symbol] ?? 0;
+      while (i < pp.length && pp[i].t <= t) i++;
+      cursor[f.symbol] = i;
+      const d = f.buy ? f.qty : -f.qty;
+      if (s.qty === 0 || Math.sign(d) === Math.sign(s.qty)) {
+        s.avg = (s.avg * Math.abs(s.qty) + f.price * f.qty) / (Math.abs(s.qty) + f.qty);
+        s.qty += d;
+      } else {
+        const closed = Math.min(Math.abs(d), Math.abs(s.qty));
+        if (s.lot > 0) s.realized += ((f.price - s.avg) * closed * Math.sign(s.qty)) / s.lot;
+        const rest = Math.abs(d) - closed;
+        s.qty += Math.sign(d) * closed;
+        if (s.qty === 0) s.lot = 0;
+        if (rest > 0) {
+          // Flipped: the rest opens a new trade.
+          s.qty = Math.sign(d) * rest;
+          s.avg = f.price;
+        }
+      }
+      if (s.qty === 0) s.avg = 0;
+      s.lot = Math.max(s.lot, Math.abs(s.qty));
+      s.px = f.price;
+    }
+    if (t === end) for (const [sym, s] of st) if (endPrices[sym] > 0) s.px = endPrices[sym];
+    let total = 0;
+    for (const s of st.values()) total += s.realized + (s.qty && s.lot ? ((s.px - s.avg) * s.qty) / s.lot : 0);
+    out.push({ t, pts: Math.round(total * 10_000) / 10_000 });
+  }
+  return out;
+}
+
 // ---- Sizing ----
 
 export type SizingMode = "shares" | "multiplier" | "match" | "fixed_dollars";

@@ -4,6 +4,7 @@ import {
   parseUniverse,
   strandedLegs,
   proportionalStep,
+  pointsCurve,
   legShouldHold,
   orderOutcome,
   herOrdersIn,
@@ -423,5 +424,30 @@ describe("scaling out 10 at a time", () => {
       after.push(held);
     }
     expect(after).toEqual([6, 6, 5, 4, 4, 3, 2, 1, 1, 0]);
+  });
+});
+
+describe("pointsCurve", () => {
+  const f = (at: number, symbol: string, buy: boolean, qty: number, price: number) => ({ at, symbol, buy, qty, price });
+  it("her 100 and my 1 collect the same points for the same move", () => {
+    const her = pointsCurve([f(1, "X", true, 100, 10), f(2, "X", false, 50, 11), f(3, "X", false, 50, 12)], {}, 4);
+    const me = pointsCurve([f(1, "X", true, 1, 10), f(3, "X", false, 1, 11.5)], {}, 4);
+    expect(her.at(-1)!.pts).toBe(1.5);
+    expect(me.at(-1)!.pts).toBe(1.5);
+  });
+  it("shorts gain when the price falls", () => {
+    expect(pointsCurve([f(1, "X", false, 100, 10), f(2, "X", true, 100, 9)], {}, 3).at(-1)!.pts).toBe(1);
+  });
+  it("marks an open position with bar closes and the end price", () => {
+    const c = pointsCurve([f(1, "X", true, 10, 10)], { X: [{ t: 5, p: 10.5 }] }, 9, { X: 11 });
+    expect(c.map((p) => p.pts)).toEqual([0, 0.5, 1]);
+  });
+  it("adds up trades in different tickers", () => {
+    const c = pointsCurve([f(1, "A", true, 1, 10), f(2, "A", false, 1, 11), f(3, "B", false, 5, 20), f(4, "B", true, 5, 19.5)], {}, 5);
+    expect(c.at(-1)!.pts).toBe(1.5);
+  });
+  it("a scale-in counts the trade at its full size", () => {
+    // 100 @ 10 + 100 @ 12 (avg 11), out 200 @ 12: P/L 200 over 200 shares = 1 point.
+    expect(pointsCurve([f(1, "X", true, 100, 10), f(2, "X", true, 100, 12), f(3, "X", false, 200, 12)], {}, 4).at(-1)!.pts).toBe(1);
   });
 });
