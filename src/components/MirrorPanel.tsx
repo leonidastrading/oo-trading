@@ -187,6 +187,23 @@ export function MirrorPanel() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-ink-2">Pre/after-market limit:</span>
+                {[0.05, 0.1, 0.2, 0.3, 0.5].map((p) => (
+                  <button
+                    key={p}
+                    disabled={busy}
+                    onClick={() => v.extLimitPct !== p && void run({ action: "extlimit", pct: p }, `Limit buffer ${p}%`)}
+                    className={`rounded-lg px-2 py-1 text-xs font-semibold ${v.extLimitPct === p ? "bg-accent text-page" : "border border-border text-ink-2"}`}
+                  >
+                    {p}%
+                  </button>
+                ))}
+                <span className="text-xs text-muted">
+                  buy limit = ask + {v.extLimitPct}%, sell limit = bid − {v.extLimitPct}% (the worst price allowed, not the price paid; tighter may not fill in a fast move). Regular hours use market orders.
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-ink-2">Mode{v.modeSource === "env" ? " (from MIRROR_MODE)" : ""}:</span>
                 {(["dry_run", "approve", "auto"] as const).map((m) => (
                   <button

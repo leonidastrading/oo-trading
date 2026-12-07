@@ -156,17 +156,21 @@ export function marketSession(now: number): Session {
   return "closed";
 }
 
-/** Extended-hours limit: BUY at ask × 1.005, SELL at bid × 0.995, rounded to cents. */
-export function limitPrice(side: "BUY" | "SELL", bid: number, ask: number): number {
-  return Math.round((side === "BUY" ? ask * 1.005 : bid * 0.995) * 100) / 100;
+/** Default extended-hours buffer, %: the furthest from the quote a limit order may fill. */
+export const DEFAULT_EXT_LIMIT_PCT = 0.2;
+
+/** Extended-hours limit: BUY at ask × (1 + pct%), SELL at bid × (1 − pct%), rounded to cents. */
+export function limitPrice(side: "BUY" | "SELL", bid: number, ask: number, pct = DEFAULT_EXT_LIMIT_PCT): number {
+  const f = pct / 100;
+  return Math.round((side === "BUY" ? ask * (1 + f) : bid * (1 - f)) * 100) / 100;
 }
 
 /** The Schwab order body for one mirror trade. */
-export function mirrorOrder(side: "BUY" | "SELL", symbol: MirrorSymbol, shares: number, session: Exclude<Session, "closed">, bid: number, ask: number) {
+export function mirrorOrder(side: "BUY" | "SELL", symbol: MirrorSymbol, shares: number, session: Exclude<Session, "closed">, bid: number, ask: number, pct = DEFAULT_EXT_LIMIT_PCT) {
   const leg = [{ instruction: side, quantity: shares, instrument: { symbol, assetType: "EQUITY" } }];
   return session === "regular"
     ? { orderType: "MARKET", session: "NORMAL", duration: "DAY", orderStrategyType: "SINGLE", orderLegCollection: leg }
-    : { orderType: "LIMIT", session: "SEAMLESS", duration: "DAY", orderStrategyType: "SINGLE", price: limitPrice(side, bid, ask).toFixed(2), orderLegCollection: leg };
+    : { orderType: "LIMIT", session: "SEAMLESS", duration: "DAY", orderStrategyType: "SINGLE", price: limitPrice(side, bid, ask, pct).toFixed(2), orderLegCollection: leg };
 }
 
 /** Her Alpaca positions → signed share counts for the two symbols (qty is a string, negative for shorts). */

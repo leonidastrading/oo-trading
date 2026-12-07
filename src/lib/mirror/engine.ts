@@ -10,6 +10,7 @@ import { etParts } from "../time";
 import { herAccount, herFills, herHistory, herPositions } from "./alpaca";
 import { MirrorConfigError, mirrorConfig, MIRROR_MODES, type MirrorConfig, type MirrorMode } from "./config";
 import {
+  DEFAULT_EXT_LIMIT_PCT,
   diffPositions,
   emptyLegs,
   LEG_KEYS,
@@ -66,6 +67,8 @@ export interface MirrorState {
   direction: Direction;
   /** Paused: her account isn't read and nothing is placed (the Railway listener disconnects too). */
   paused: boolean;
+  /** Extended-hours limit buffer in % (null = default). */
+  extLimitPct: number | null;
   /** Size chosen on the dashboard; wins over MIRROR_SIZING. */
   sizing: SizingChoice | null;
 }
@@ -88,7 +91,7 @@ export interface LogLine {
 }
 
 const store = () => kv();
-const fresh = (): MirrorState => ({ her: null, legs: emptyLegs(), cursor: null, seenFills: [], lastFillPrice: {}, lastFillAt: {}, mode: null, lastPollAt: null, lastStatus: null, schwabError: null, direction: "invert", paused: false, sizing: null });
+const fresh = (): MirrorState => ({ her: null, legs: emptyLegs(), cursor: null, seenFills: [], lastFillPrice: {}, lastFillAt: {}, mode: null, lastPollAt: null, lastStatus: null, schwabError: null, direction: "invert", paused: false, sizing: null, extLimitPct: null });
 
 async function loadState(): Promise<MirrorState> {
   const s = await store().get<MirrorState | string>(K.state);
@@ -287,7 +290,7 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
       return;
     }
   }
-  const order = mirrorOrder(intent.side, intent.symbol, shares, session, bid, ask);
+  const order = mirrorOrder(intent.side, intent.symbol, shares, session, bid, ask, s.extLimitPct ?? DEFAULT_EXT_LIMIT_PCT);
   const how = session === "regular" ? "at market" : `limit ${order.price} (extended hours)`;
   let orderId: string | null = null;
   if (mode === "dry_run") {
@@ -498,6 +501,22 @@ export async function setDirection(next: string, resetLegs: boolean): Promise<{ 
   return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
 }
 
+/** Extended-hours limit buffer, 0.05–1%. */
+export async function setExtLimit(raw: unknown): Promise<{ ok: boolean; error?: string }> {
+  const v = Number(raw);
+  if (!Number.isFinite(v) || v < 0.05 || v > 1) return { ok: false, error: "The buffer must be from 0.05% to 1%" };
+  const r = await withMirrorLock(async () => {
+    const s = await loadState();
+    s.extLimitPct = Math.round(v * 100) / 100;
+    await saveState(s);
+    const log = new Logger();
+    log.add(`Extended-hours limit buffer: ${s.extLimitPct}%`, "warn");
+    await log.flush();
+    return { ok: true };
+  });
+  return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
+}
+
 /** Dashboard sizing: 1 share, N shares, or her shares × N. null goes back to MIRROR_SIZING. */
 export async function setSizing(raw: { mode?: string; shares?: unknown; multiplier?: unknown } | null): Promise<{ ok: boolean; error?: string }> {
   let choice: SizingChoice | null = null;
@@ -554,6 +573,7 @@ export interface MirrorView {
   paused: boolean;
   sizing: string;
   sizingChoice: SizingChoice | null;
+  extLimitPct: number;
   caps: string;
   her: Positions | null;
   herLive: Positions | null;
@@ -613,6 +633,7 @@ export async function mirrorView(): Promise<MirrorView> {
     paused: s.paused,
     sizing: !z ? "—" : sizingLabel(z),
     sizingChoice: s.sizing,
+    extLimitPct: s.extLimitPct ?? DEFAULT_EXT_LIMIT_PCT,
     caps: !z || !c ? "—" : `max $${z.maxOrderDollars}/order · $${z.maxPositionDollars} per ETF · ${c.maxOrdersPerDay} orders/day`,
     her: s.her,
     herLive,

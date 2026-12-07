@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { requireKv } from "@/lib/apiGuard";
-import { approvePending, rejectPending, setDirection, setLegShares, setMirrorMode, setMockPositions, setSizing } from "@/lib/mirror/engine";
+import { approvePending, rejectPending, setDirection, setExtLimit, setLegShares, setMirrorMode, setMockPositions, setSizing } from "@/lib/mirror/engine";
 
 export const dynamic = "force-dynamic";
 
@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest) {
   const missing = requireKv();
   if (missing) return missing;
-  const b = (await req.json().catch(() => null)) as { action?: string; mode?: string; id?: string; legs?: Record<string, unknown>; positions?: string; direction?: string; resetLegs?: boolean; sizing?: { mode?: string; shares?: unknown; multiplier?: unknown } | null } | null;
+  const b = (await req.json().catch(() => null)) as { action?: string; mode?: string; id?: string; legs?: Record<string, unknown>; positions?: string; direction?: string; resetLegs?: boolean; sizing?: { mode?: string; shares?: unknown; multiplier?: unknown } | null; pct?: unknown } | null;
   if (!b?.action) return NextResponse.json({ ok: false, error: "Missing action" }, { status: 400 });
   const r =
     b.action === "mode"
@@ -23,7 +23,9 @@ export async function POST(req: NextRequest) {
               ? await setDirection(String(b.direction ?? ""), b.resetLegs === true)
               : b.action === "sizing"
                 ? await setSizing(b.sizing ?? null)
-                : b.action === "mock"
+                : b.action === "extlimit"
+                  ? await setExtLimit(b.pct)
+                  : b.action === "mock"
               ? await setMockPositions(String(b.positions ?? ""))
               : { ok: false, error: "Unknown action" };
   return NextResponse.json(r, { status: r.ok ? 200 : 422 });

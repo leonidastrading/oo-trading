@@ -112,10 +112,12 @@ describe("inverse mirror: market hours and orders", () => {
     expect(marketSession(et("2026-12-25", "11:00"))).toBe("closed"); // Christmas
   });
   it("limit prices and order bodies", () => {
-    expect(limitPrice("BUY", 49.9, 50)).toBe(50.25);
-    expect(limitPrice("SELL", 50, 50.1)).toBe(49.75);
+    expect(limitPrice("BUY", 49.9, 50, 0.5)).toBe(50.25);
+    expect(limitPrice("SELL", 50, 50.1, 0.5)).toBe(49.75);
+    expect(limitPrice("BUY", 79.9, 80)).toBe(80.16); // default 0.2%
+    expect(limitPrice("SELL", 80, 80.1, 0.1)).toBe(79.92);
     expect(mirrorOrder("BUY", "SQQQ", 3, "regular", 10, 10.01)).toMatchObject({ orderType: "MARKET", session: "NORMAL", duration: "DAY", orderStrategyType: "SINGLE" });
-    expect(mirrorOrder("SELL", "TQQQ", 2, "extended", 80, 80.2)).toMatchObject({ orderType: "LIMIT", session: "SEAMLESS", price: "79.60" });
+    expect(mirrorOrder("SELL", "TQQQ", 2, "extended", 80, 80.2, 0.5)).toMatchObject({ orderType: "LIMIT", session: "SEAMLESS", price: "79.60" });
   });
   it("reads Alpaca positions (string qty, negative short, missing = 0)", () => {
     expect(parseAlpacaPositions([{ symbol: "TQQQ", qty: "-12", side: "short" }, { symbol: "AAPL", qty: "5" }])).toEqual({ TQQQ: -12, SQQQ: 0 });
