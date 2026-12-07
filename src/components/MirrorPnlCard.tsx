@@ -61,11 +61,10 @@ export function MirrorPnlCard() {
   const herCurve = clip(d.her.curve);
   const myCurve = clip(d.mine.curve);
   const hasChart = myCurve.length > 1 || herCurve.length > 1;
-  const triangle = (color: string) =>
-    function Mark(p: { cx?: number; cy?: number; payload?: { buy: boolean } }) {
-      const { cx = 0, cy = 0 } = p;
-      const up = p.payload?.buy ?? true;
-      return <path d={up ? `M${cx},${cy - 7} L${cx - 6},${cy + 4} L${cx + 6},${cy + 4} Z` : `M${cx},${cy + 7} L${cx - 6},${cy - 4} L${cx + 6},${cy - 4} Z`} fill={color} stroke="var(--surface)" strokeWidth={1} />;
+  // A trade is a dot on its line, like the Closed P/L chart.
+  const dot = (color: string) =>
+    function Dot(p: { cx?: number; cy?: number }) {
+      return <circle cx={p.cx} cy={p.cy} r={4} fill={color} stroke="var(--surface)" strokeWidth={1.5} />;
     };
 
   return (
@@ -102,10 +101,10 @@ export function MirrorPnlCard() {
                 }}
               />
               <Legend wrapperStyle={{ fontSize: 12 }} />
-              <Line data={herCurve} dataKey="pl" name="Her P/L" stroke="#a78bfa" strokeWidth={2} dot={false} isAnimationActive={false} />
-              <Line data={myCurve} dataKey="pl" name="My P/L" stroke="#38bdf8" strokeWidth={2} dot={false} isAnimationActive={false} />
-              <Scatter data={herMarks} dataKey="y" name="Her trades" fill="#a78bfa" shape={triangle("#a78bfa")} isAnimationActive={false} />
-              <Scatter data={myMarks} dataKey="y" name="My trades" fill="#38bdf8" shape={triangle("#38bdf8")} isAnimationActive={false} />
+              <Line data={herCurve} dataKey="pl" name="Her P/L" type="linear" stroke="#a78bfa" strokeWidth={2} dot={false} isAnimationActive={false} />
+              <Line data={myCurve} dataKey="pl" name="My P/L" type="linear" stroke="#38bdf8" strokeWidth={2} dot={false} isAnimationActive={false} />
+              <Scatter data={herMarks} dataKey="y" name="Her trades" fill="#a78bfa" shape={dot("#a78bfa")} legendType="none" isAnimationActive={false} />
+              <Scatter data={myMarks} dataKey="y" name="My trades" fill="#38bdf8" shape={dot("#38bdf8")} legendType="none" isAnimationActive={false} />
             </ComposedChart>
           </ResponsiveContainer>
         </div>
