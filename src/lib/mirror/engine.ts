@@ -264,7 +264,7 @@ const sizingOf = (s: MirrorState, c: MirrorConfig): SizingConfig => {
   // 0 = no cap.
   return { ...z, maxOrderDollars: s.caps.order > 0 ? s.caps.order : Infinity, maxPositionDollars: s.caps.position > 0 ? s.caps.position : Infinity };
 };
-const capLabel = (n: number, what: string) => (Number.isFinite(n) ? `max $${n.toLocaleString("en-US")} ${what}` : `no ${what} cap`);
+const capLabel = (n: number, what: string) => (Number.isFinite(n) ? `$${n.toLocaleString("en-US")} ${what}` : `no ${what} limit`);
 
 const sizingLabel = (z: SizingConfig) =>
   z.mode === "shares" ? `${z.shares} share${z.shares === 1 ? "" : "s"} when she opens, then in proportion` : z.mode === "multiplier" ? `her shares × ${z.multiplier}` : z.mode === "match" ? `match her dollars × ${z.ratio}` : `$${z.fixedDollars} when she opens, then in proportion`;
@@ -1067,7 +1067,7 @@ export async function setCaps(raw: { order?: unknown; position?: unknown }): Pro
     s.caps = { order: Math.round(order), position: Math.round(position) };
     await saveState(s);
     const log = new Logger();
-    log.add(`Caps: ${capLabel(order > 0 ? order : Infinity, "per order")} · ${capLabel(position > 0 ? position : Infinity, "per ticker")}`, "warn");
+    log.add(`Limits: ${capLabel(order > 0 ? order : Infinity, "max order")} · ${capLabel(position > 0 ? position : Infinity, "max position per ticker")}`, "warn");
     await log.flush();
     return { ok: true };
   });
@@ -1245,7 +1245,7 @@ export async function mirrorView(): Promise<MirrorView> {
     opposite: u.opposite,
     cutoff: s.cutoff,
     cutoffActive: pastCutoff(sessionNow(), s.cutoff),
-    caps: !z || !c ? "—" : `${capLabel(z.maxOrderDollars, "per order")} · ${capLabel(z.maxPositionDollars, "per ticker")}`,
+    caps: !z || !c ? "—" : `${capLabel(z.maxOrderDollars, "max order")} · ${capLabel(z.maxPositionDollars, "max position")}`,
     capValues: !z ? null : { order: Number.isFinite(z.maxOrderDollars) ? z.maxOrderDollars : 0, position: Number.isFinite(z.maxPositionDollars) ? z.maxPositionDollars : 0 },
     her: s.her,
     herDetail,

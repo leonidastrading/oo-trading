@@ -134,7 +134,7 @@ export function MirrorPanel() {
                 );
               })()}
 
-              {v.paused && <div className="rounded-lg border border-warn/60 bg-warn/10 p-2 text-sm text-warn">Paused: her account is not watched, nothing is placed, and the Railway listener disconnects within a minute.</div>}
+              {v.paused && <div className="rounded-lg border border-warn/60 bg-warn/10 p-2 text-sm text-warn">Paused: not watching her account and not placing orders. The Railway listener disconnects within a minute.</div>}
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-ink-2">Her trades:</span>
                 {(
@@ -163,9 +163,9 @@ export function MirrorPanel() {
                 </button>
                 <label className="flex items-center gap-1 text-xs text-ink-2">
                   <input type="checkbox" checked={flattenEverything} onChange={(e) => setFlattenEverything(e.target.checked)} />
-                  also close my own positions in these tickers (not just the mirror&apos;s)
+                  also close positions I opened myself in these tickers
                 </label>
-                <span className="text-xs text-muted">Kill switch: pauses, cancels the mirror&apos;s open orders, then sells longs and covers shorts. Only authorized tickers.</span>
+                <span className="text-xs text-muted">Kill switch: pauses the mirror, cancels its open orders, and closes its positions (sells longs, covers shorts). Only these tickers are touched.</span>
               </div>
 
               <div className="rounded-lg border border-border/60 p-2">
@@ -173,7 +173,7 @@ export function MirrorPanel() {
                   <span className="font-semibold text-ink-2">{showSettings ? "▾" : "▸"} ⚙ Settings</span>
                   {!showSettings && (
                     <span className="text-xs text-muted">
-                      {v.tickers.join(", ")} · {v.sizing} · cutoff {v.cutoff ?? "none"} · limit ±{v.extLimitPct}%
+                      {v.tickers.join(", ")} · {v.sizing} · {v.caps} · cutoff {v.cutoff ?? "none"} · extended hours ±{v.extLimitPct}%
                     </span>
                   )}
                 </button>
@@ -184,7 +184,6 @@ export function MirrorPanel() {
                 {v.tickers.map((t) => (
                   <span key={t} className="flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-sm">
                     {t}
-                    {!t.includes("/") && <span className="text-xs text-muted">(shorts to invert)</span>}
                     <button
                       disabled={busy || v.tickers.length < 2}
                       title={v.tickers.length < 2 ? "Keep at least one (use Pause to stop)" : `Remove ${t}`}
@@ -197,7 +196,7 @@ export function MirrorPanel() {
                 ))}
                 <input
                   className={`${inputCls} w-36`}
-                  placeholder="SOXL/SOXS or AAPL"
+                  placeholder="e.g. AAPL"
                   value={newTicker}
                   onChange={(e) => setNewTicker(e.target.value.toUpperCase())}
                   onKeyDown={(e) => {
@@ -217,7 +216,7 @@ export function MirrorPanel() {
                 >
                   Add
                 </button>
-                <span className="text-xs text-muted">always her exact ticker: invert shorts it when she&apos;s long and buys it when she&apos;s short</span>
+                <span className="text-xs text-muted">the mirror always trades her exact ticker</span>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -244,7 +243,7 @@ export function MirrorPanel() {
                         Remove
                       </button>
                     )}
-                    <span className="text-xs text-muted">at this time each day: close the mirror&apos;s positions and open nothing new until the next day</span>
+                    <span className="text-xs text-muted">each day at this time, close the mirror&apos;s positions and open nothing new until tomorrow</span>
                   </>
                 )}
               </div>
@@ -295,13 +294,51 @@ export function MirrorPanel() {
                     >
                       Change
                     </button>
-                    <span className="text-xs text-muted">e.g. at 1 share: she opens 1,040 → you 1; she adds 1,040 more → you 2; she closes half → you close half (rounded); she goes flat → you go flat</span>
+                    <span className="text-xs text-muted">example at 1 share: she opens 1,040 → you 1. She adds 1,040 → you add 1. She closes half → you close half (rounded). She closes all → you close all.</span>
                   </>
                 )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-ink-2">Pre/after-market limit:</span>
+                <span className="text-xs text-ink-2">Limits:</span>
+                {capDraft ? (
+                  <>
+                    <label className="flex items-center gap-1 text-xs text-ink-2">
+                      max order $
+                      <input className={`${inputCls} w-24`} inputMode="numeric" value={capDraft.order} onChange={(e) => setCapDraft({ ...capDraft, order: e.target.value })} placeholder="no limit" />
+                    </label>
+                    <label className="flex items-center gap-1 text-xs text-ink-2">
+                      max position per ticker $
+                      <input className={`${inputCls} w-24`} inputMode="numeric" value={capDraft.position} onChange={(e) => setCapDraft({ ...capDraft, position: e.target.value })} placeholder="no limit" />
+                    </label>
+                    <button
+                      disabled={busy}
+                      className="rounded-lg bg-accent px-2 py-1 text-xs font-semibold text-page"
+                      onClick={() => void run({ action: "caps", order: capDraft.order, position: capDraft.position }, "Limits saved").then(() => setCapDraft(null))}
+                    >
+                      Save
+                    </button>
+                    <button className="rounded-lg border border-border px-2 py-1 text-xs" onClick={() => setCapDraft(null)}>
+                      Cancel
+                    </button>
+                    <span className="text-xs text-muted">leave blank for no limit</span>
+                  </>
+                ) : (
+                  <>
+                    <b className="text-sm">{v.caps}</b>
+                    <button
+                      className="text-xs text-accent underline"
+                      onClick={() => setCapDraft({ order: v.capValues?.order ? String(v.capValues.order) : "", position: v.capValues?.position ? String(v.capValues.position) : "" })}
+                    >
+                      Change
+                    </button>
+                    <span className="text-xs text-muted">the largest single order, and the most the mirror will hold in one ticker (long or short)</span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-ink-2">Extended-hours limit:</span>
                 {[0.05, 0.1, 0.2, 0.3, 0.5].map((p) => (
                   <button
                     key={p}
@@ -313,7 +350,7 @@ export function MirrorPanel() {
                   </button>
                 ))}
                 <span className="text-xs text-muted">
-                  buy limit = ask + {v.extLimitPct}%, sell limit = bid − {v.extLimitPct}% (the worst price allowed, not the price paid; tighter may not fill in a fast move). Regular hours use market orders.
+                  pre- and after-market orders are limit orders: buy at most ask + {v.extLimitPct}%, sell at least bid − {v.extLimitPct}%. Tighter may not fill in a fast move. Regular hours use market orders.
                 </span>
               </div>
 
@@ -338,59 +375,6 @@ export function MirrorPanel() {
                 </span>
               </div>
               {msg && <div className="text-xs text-ink-2">{msg}</div>}
-
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-ink-2">Caps:</span>
-                {capDraft ? (
-                  <>
-                    <label className="flex items-center gap-1 text-xs text-muted">
-                      per order $
-                      <input
-                        inputMode="numeric"
-                        value={capDraft.order}
-                        onChange={(e) => setCapDraft({ ...capDraft, order: e.target.value })}
-                        placeholder="no cap"
-                        className="w-24 rounded border border-border bg-page px-1.5 py-1 text-sm text-ink"
-                      />
-                    </label>
-                    <label className="flex items-center gap-1 text-xs text-muted">
-                      per ticker $
-                      <input
-                        inputMode="numeric"
-                        value={capDraft.position}
-                        onChange={(e) => setCapDraft({ ...capDraft, position: e.target.value })}
-                        placeholder="no cap"
-                        className="w-24 rounded border border-border bg-page px-1.5 py-1 text-sm text-ink"
-                      />
-                    </label>
-                    <button
-                      disabled={busy}
-                      onClick={() => {
-                        void run({ action: "caps", order: capDraft.order, position: capDraft.position }, "Caps saved");
-                        setCapDraft(null);
-                      }}
-                      className="rounded-lg bg-accent px-3 py-1 text-xs font-semibold text-page"
-                    >
-                      Save
-                    </button>
-                    <button onClick={() => setCapDraft(null)} className="rounded-lg border border-border px-3 py-1 text-xs text-ink-2">
-                      Cancel
-                    </button>
-                    <span className="text-xs text-muted">blank = no cap</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="text-xs text-muted">{v.caps}</span>
-                    <button
-                      disabled={busy}
-                      onClick={() => setCapDraft({ order: v.capValues?.order ? String(v.capValues.order) : "", position: v.capValues?.position ? String(v.capValues.position) : "" })}
-                      className="rounded-lg border border-border px-2 py-1 text-xs text-ink-2"
-                    >
-                      Change
-                    </button>
-                  </>
-                )}
-              </div>
 
               {v.pending.length > 0 && (
                 <div className="space-y-2 rounded-lg border border-warn/60 p-2">
@@ -447,10 +431,10 @@ export function MirrorPanel() {
                       <thead className="text-left text-xs text-muted">
                         <tr>
                           <th className="py-1 pr-2 font-normal">Ticker</th>
-                          <th className="py-1 pr-2 font-normal">Her (Alpaca paper)</th>
+                          <th className="py-1 pr-2 font-normal">Her account</th>
                           <th className="py-1 pr-2 font-normal">My Schwab</th>
-                          <th className="py-1 pr-2 text-right font-normal" title="shares the mirror bought for her long">Mirror: her long →</th>
-                          <th className="py-1 pr-2 text-right font-normal" title="shares the mirror bought for her short">Mirror: her short →</th>
+                          <th className="py-1 pr-2 text-right font-normal" title="what the mirror holds against her long position">Mirror vs her long</th>
+                          <th className="py-1 pr-2 text-right font-normal" title="what the mirror holds against her short position">Mirror vs her short</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -494,7 +478,7 @@ export function MirrorPanel() {
                         </>
                       ) : (
                         <button className="text-xs text-accent underline" onClick={() => setLegDraft(Object.fromEntries(Object.keys(v.legs).map((k) => [k, String(v.legs[k])])))}>
-                          Correct the mirror counts
+                          Edit the mirror&apos;s share counts
                         </button>
                       )}
                     </div>
@@ -516,8 +500,9 @@ export function MirrorPanel() {
                 </ul>
               </details>
               <p className="text-xs text-muted">
-                {v.direction === "invert" ? "Invert: her long SQQQ → I short SQQQ; her short TQQQ → I buy TQQQ" : "Copy: her long TQQQ → I buy TQQQ; her short SQQQ → I short SQQQ"}, always in her exact ticker. When she reduces, the mirror closes the same fraction of the
-                shares it traded for that leg, never more than Schwab says I hold, and never my other shares. Runs within seconds of her fill when the Railway listener is up; the every-minute check is the backup.
+                {v.direction === "invert" ? "Invert: when she's long SQQQ, I'm short SQQQ; when she's short TQQQ, I'm long TQQQ." : "Copy: I hold the same side she does, in the same ticker."} When she reduces, the mirror
+                closes the same fraction: never more than Schwab shows, and never shares I opened myself. Orders go out within seconds of her fill through the Railway listener; a check every minute is the
+                backup.
               </p>
             </>
           )}

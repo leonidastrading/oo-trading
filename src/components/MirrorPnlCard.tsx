@@ -75,8 +75,8 @@ export function MirrorPnlCard() {
         <Tile label="Me this week" v={d.mine.week} note="since Monday" />
       </div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Tile label="Her TQQQ/SQQQ today" v={d.her.symbolsToday} note="just these two ETFs" />
-        <Tile label="Difference today" v={diff(d.mine.today, d.her.symbolsToday)} note="me − her TQQQ/SQQQ" />
+        <Tile label="Her tickers today" v={d.her.symbolsToday} note="just the mirrored tickers" />
+        <Tile label="Difference today" v={diff(d.mine.today, d.her.symbolsToday)} note="me − her, mirrored tickers" />
         <Tile label="Difference this week" v={diff(d.mine.week, d.her.week)} note="me − her whole account" />
         <Tile label="Slippage today" v={anyLag ? Math.round(lagTotal * 100) / 100 : null} cost note={`my fill prices vs hers × my shares${anyEstimated ? " (≈ partly estimated)" : ""}; − = I got a better price`} />
       </div>
@@ -219,7 +219,7 @@ export function MirrorPnlCard() {
           ) : (
             <div className="text-muted">None</div>
           )}
-          <div className="mt-1 text-muted">Prices are the quote when sent (ask for buys, bid for sells), so actual fills may differ by a few cents.</div>
+          <div className="mt-1 text-muted">{d.kind === "live" ? "Prices are your actual Schwab fills." : "Dry run: prices are the quote when the order would have been sent (ask for buys, bid for sells)."}</div>
         </div>
       </div>
     </div>
