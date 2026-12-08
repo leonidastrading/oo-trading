@@ -267,7 +267,7 @@ const sizingOf = (s: MirrorState, c: MirrorConfig): SizingConfig => {
 const capLabel = (n: number, what: string) => (Number.isFinite(n) ? `max $${n.toLocaleString("en-US")} ${what}` : `no ${what} cap`);
 
 const sizingLabel = (z: SizingConfig) =>
-  z.mode === "shares" ? `${z.shares} share${z.shares === 1 ? "" : "s"} per add` : z.mode === "multiplier" ? `her shares × ${z.multiplier}` : z.mode === "match" ? `match her dollars × ${z.ratio}` : `$${z.fixedDollars} per add`;
+  z.mode === "shares" ? `${z.shares} share${z.shares === 1 ? "" : "s"} when she opens, then in proportion` : z.mode === "multiplier" ? `her shares × ${z.multiplier}` : z.mode === "match" ? `match her dollars × ${z.ratio}` : `$${z.fixedDollars} when she opens, then in proportion`;
 
 // ---- Trade ledger and P/L ----
 
@@ -1091,7 +1091,7 @@ export async function setSizing(raw: { mode?: string; shares?: unknown; multipli
     s.sizing = choice;
     await saveState(s);
     const log = new Logger();
-    log.add(`Size: ${!choice ? "back to MIRROR_SIZING" : choice.mode === "shares" ? `${choice.shares} share(s) per add` : `her shares × ${choice.multiplier}`}`, "warn");
+    log.add(`Size: ${!choice ? "back to MIRROR_SIZING" : choice.mode === "shares" ? `${choice.shares} share(s) when she opens, then in proportion` : `her shares × ${choice.multiplier}`}`, "warn");
     await log.flush();
     return { ok: true };
   });

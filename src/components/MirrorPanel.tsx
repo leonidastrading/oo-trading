@@ -295,7 +295,7 @@ export function MirrorPanel() {
                     >
                       Change
                     </button>
-                    <span className="text-xs text-muted">for her first buy; after that you stay in proportion to her position (another lot her size adds the same again, trims and re-adds even out)</span>
+                    <span className="text-xs text-muted">e.g. at 1 share: she opens 1,040 → you 1; she adds 1,040 more → you 2; she closes half → you close half (rounded); she goes flat → you go flat</span>
                   </>
                 )}
               </div>
