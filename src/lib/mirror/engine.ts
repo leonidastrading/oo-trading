@@ -29,6 +29,7 @@ import {
   parseUniverse,
   pastCutoff,
   fillDiff,
+  herOrderFor,
   herSymbolsPnl,
   pnlSince,
   sizeBuy,
@@ -1279,7 +1280,7 @@ export interface MirrorPnl {
   /** Points collected today (P/L per share of each trade), hers and mine. */
   points: { her: PtPoint[]; mine: PtPoint[]; error: string | null };
   mine: { today: number | null; week: number | null; trades: (MirrorTrade & { diff: FillDiff })[]; curve: PnlPoint[]; error: string | null };
-  her: { today: number | null; symbolsToday: number | null; week: number | null; fills: { at: number; side: string; qty: number; symbol: string; price: number }[]; curve: PnlPoint[]; error: string | null };
+  her: { today: number | null; symbolsToday: number | null; week: number | null; fills: { at: number; side: string; qty: number; symbol: string; price: number; orderId?: string | null }[]; curve: PnlPoint[]; error: string | null };
 }
 
 /** Today's and this week's P/L for both accounts, today's curves and the trades on them. */
@@ -1364,11 +1365,21 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
       });
       her.week = Math.round((acct.equity - (base ?? month.base_value ?? acct.lastEquity)) * 100) / 100;
       her.curve = day.timestamp.map((ts, i) => ({ t: ts * 1000, pl: day.profit_loss[i] })).filter((p): p is PnlPoint => p.pl != null && p.t >= dayStart);
-      her.fills = fills.map((f) => ({ at: Date.parse(f.transaction_time), side: f.side, qty: Number(f.qty), symbol: f.symbol, price: Number(f.price) }));
+      her.fills = fills.map((f) => ({ at: Date.parse(f.transaction_time), side: f.side, qty: Number(f.qty), symbol: f.symbol, price: Number(f.price), orderId: f.order_id ?? null }));
       if (mk) her.symbolsToday = herSymbolsPnl(pos.positions, her.fills, mk.last, mk.prev);
     } catch (e) {
       her.error = (e as Error).message;
     }
+  }
+  // Each of my trades against the order of hers it mirrored, from her actual fills (see herOrderFor).
+  if (her.fills.length) {
+    mine.trades = mine.trades.map((t) => {
+      if (t.leg.includes("*") || (t.herSymbol && t.herSymbol !== t.symbol)) return t;
+      const m = herOrderFor(t, her.fills, s.direction);
+      if (!m) return t;
+      const fixed = { ...t, herSymbol: t.symbol, herPrice: m.price, herFillAt: m.at };
+      return { ...fixed, diff: fillDiff(fixed) };
+    });
   }
   // Points: both sides' fills today, marked with 1-minute bar closes and the current marks.
   const points: MirrorPnl["points"] = { her: [], mine: [], error: null };

@@ -584,6 +584,41 @@ export interface HerFill {
   at?: number;
 }
 
+export interface HerFillRow {
+  at: number;
+  side: string;
+  qty: number;
+  symbol: string;
+  price: number;
+  orderId?: string | null;
+}
+
+/**
+ * The order of hers that one of my trades mirrored: her latest order in that ticker, on the matching side
+ * (invert: her buy for my short sale or sale, her sale for my buy; copy: the same side), whose fills started
+ * by my trade (2 s of clock slack). Its price is the average of all that order's fills, its time the first.
+ * The mirror can act on her position before Alpaca reports the fill, so this is matched afterwards from her
+ * actual fills rather than taken from whatever fill price the mirror had seen when it traded.
+ */
+export function herOrderFor(
+  t: { at: number; symbol: string; side: "BUY" | "SELL" },
+  fills: HerFillRow[],
+  dir: Direction,
+): { price: number; at: number; qty: number } | null {
+  const herBuy = dir === "invert" ? t.side === "SELL" : t.side === "BUY";
+  const side = fills.filter((f) => f.symbol === t.symbol && (f.side.toLowerCase() === "buy") === herBuy && f.qty > 0 && f.price > 0);
+  const before = side.filter((f) => f.at <= t.at + 2000);
+  if (!before.length) return null;
+  const last = before.reduce((a, b) => (b.at > a.at ? b : a));
+  const group = last.orderId ? side.filter((f) => f.orderId === last.orderId) : [last];
+  const qty = group.reduce((n, f) => n + f.qty, 0);
+  return {
+    price: Math.round((group.reduce((n, f) => n + f.qty * f.price, 0) / qty) * 10000) / 10000,
+    at: Math.min(...group.map((f) => f.at)),
+    qty,
+  };
+}
+
 /** Her orders behind these fills on one side of a symbol, each with its first fill time. */
 export function herOrdersIn(fills: HerFill[], symbol: string, long: boolean): HerOrderSeen[] {
   const m = new Map<string, number>();

@@ -15,6 +15,7 @@ import {
   legSymbol,
   legTarget,
   oldPairTarget,
+  herOrderFor,
   limitPrice,
   marketSession,
   mirrorOrder,
@@ -461,5 +462,26 @@ describe("pointsCurve", () => {
   it("a scale-in counts the trade at its full size", () => {
     // 100 @ 10 + 100 @ 12 (avg 11), out 200 @ 12: P/L 200 over 200 shares = 1 point.
     expect(pointsCurve([f(1, "X", true, 100, 10), f(2, "X", true, 100, 12), f(3, "X", false, 200, 12)], {}, 4).at(-1)!.pts).toBe(1);
+  });
+});
+
+describe("herOrderFor (slippage against the order she actually placed)", () => {
+  const t0 = Date.parse("2026-12-08T15:09:00Z");
+  const fills = [
+    { at: t0, side: "sell", qty: 44, symbol: "SQQQ", price: 46.09, orderId: "a" },
+    { at: t0 + 60_000, side: "buy", qty: 600, symbol: "SQQQ", price: 46.2, orderId: "b" },
+    { at: t0 + 61_000, side: "buy", qty: 440, symbol: "SQQQ", price: 46.25, orderId: "b" },
+  ];
+  it("matches my short sale to her latest buy order, at that order's average price", () => {
+    const m = herOrderFor({ at: t0 + 120_000, symbol: "SQQQ", side: "SELL" }, fills, "invert");
+    expect(m).toMatchObject({ qty: 1040, at: t0 + 60_000 });
+    expect(m!.price).toBeCloseTo((600 * 46.2 + 440 * 46.25) / 1040, 4);
+  });
+  it("matches my cover to her sale, not to a later buy", () => {
+    expect(herOrderFor({ at: t0 + 4000, symbol: "SQQQ", side: "BUY" }, fills, "invert")).toMatchObject({ price: 46.09, qty: 44 });
+  });
+  it("copy matches the same side; nothing before my trade means no match", () => {
+    expect(herOrderFor({ at: t0 + 120_000, symbol: "SQQQ", side: "BUY" }, fills, "copy")!.qty).toBe(1040);
+    expect(herOrderFor({ at: t0 - 60_000, symbol: "SQQQ", side: "SELL" }, fills, "invert")).toBeNull();
   });
 });
