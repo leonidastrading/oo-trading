@@ -36,14 +36,15 @@ async function trigger(why) {
   }
   inFlight = true;
   try {
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
       const t0 = Date.now();
       const res = await fetch(`${POLL}?source=stream`, { method: "POST", headers: { Authorization: `Bearer ${CRON}` }, signal: AbortSignal.timeout(40_000) }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: e.message }) }));
       const body = await res.json().catch(() => ({}));
       log(`poll (${why}) → ${res.status} in ${Date.now() - t0} ms`, JSON.stringify(body));
-      // Busy = the cron is mid-run; no change seen = her position may lag the fill by a moment. Try again soon.
+      // Busy = another check is mid-run (it frees the lock within about a second); no change seen = her position
+      // may lag the fill by a moment. Try again soon.
       if (body.busy || (res.ok && body.intents === 0 && attempt === 0)) {
-        await new Promise((r) => setTimeout(r, body.busy ? 1500 : 800));
+        await new Promise((r) => setTimeout(r, body.busy ? 300 : 500));
         continue;
       }
       break;

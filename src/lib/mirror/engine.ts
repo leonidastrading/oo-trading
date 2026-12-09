@@ -601,7 +601,7 @@ async function checkMirrorOrders(s: MirrorState, log: Logger): Promise<void> {
 async function reconcile(ctx: Ctx, positions: Positions, prices: Record<string, number>, u: Universe, touched: Set<string>, proportional: boolean, withSchwab: boolean): Promise<void> {
   const { s, log, mode } = ctx;
   s.legRetryAt ??= {};
-  // How the mirror's own orders ended up: on the minute polls and fill-triggered ones, not every few seconds.
+  // How the mirror's own orders ended up: on the minute cron only (not the fill-triggered or frequent checks).
   if (withSchwab && mode !== "dry_run") {
     try {
       await checkMirrorOrders(s, log);
@@ -675,6 +675,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
     }
   }
   const r = await withMirrorLock(async () => {
+    const t0 = Date.now();
     const log = new Logger();
     const s = await loadState();
     s.lastPollAt = Date.now();
@@ -716,8 +717,8 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       if (live.length !== pending.length) await savePending(live);
 
       const u = universeOf(s);
-      const { positions, prices } = await herPositions(c, u.symbols);
-      const fills = await herFills(c, s.cursor, u.symbols);
+      // Both reads at once: every millisecond here is time behind her fill.
+      const [{ positions, prices }, fills] = await Promise.all([herPositions(c, u.symbols), herFills(c, s.cursor, u.symbols)]);
       const seen = new Set(s.seenFills);
       const newFills: HerFill[] = [];
       for (const f of fills) {
@@ -804,13 +805,17 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
         const fillPx = s.lastFillPrice[i.herSymbol];
         await execute(ctx, i, fillPx ?? prices[i.herSymbol] ?? null, mode, recent ? fillAt : null);
       }
+      if (intents.length) log.add(`Order${intents.length > 1 ? "s" : ""} sent ${Date.now() - t0} ms into this ${source === "stream" ? "fill-triggered " : ""}check`);
       // Every poll: check each leg against what her position says it should hold, and make up any difference
       // (a skipped or failed order, an order that never filled), so nothing stays skipped.
-      if (marketSession(sessionNow()) !== "closed") await reconcile(ctx, positions, prices, u, touched, proportional, source !== "check");
+      // How my earlier orders ended up (a GET per order) only on the minute cron: a fill-triggered check frees the
+      // lock for her next fill as soon as its own order is out.
+      if (marketSession(sessionNow()) !== "closed") await reconcile(ctx, positions, prices, u, touched, proportional, source === "cron");
       s.her = { ...positions };
       for (const k of Object.keys(s.her)) if (!u.symbols.includes(k)) delete s.her[k];
       status(`Running: ${s.direction} her trades (${mode.replace("_", " ")})`, "info");
-      await samplePnl(source === "check").catch((e) => log.add(`P/L sample skipped: ${(e as Error).message}`, "warn"));
+      // At most one P/L point a minute from the frequent checks and fill-triggered ones.
+      await samplePnl(source !== "cron").catch((e) => log.add(`P/L sample skipped: ${(e as Error).message}`, "warn"));
       return { ok: true, intents: d.intents.length };
     } catch (e) {
       status(`Poll failed: ${(e as Error).message}`, "error");
