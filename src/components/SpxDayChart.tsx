@@ -70,6 +70,9 @@ const STYLES: { key: Style; icon: string; title: string }[] = [
   { key: "candles", icon: "▮▯", title: "Candles" },
   { key: "line", icon: "╱╲", title: "Line" },
 ];
+// Offered in the toolbar: the daily view and OHLC bars were removed from the Live tab's chart.
+const SHOWN_TIMEFRAMES = TIMEFRAMES.filter((t) => t.key !== "D");
+const SHOWN_STYLES = STYLES.filter((t) => t.key !== "bars");
 
 function stored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
   try {
@@ -162,8 +165,8 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
   // Restore the viewer's last choice after hydration (localStorage isn't available on the server).
   useEffect(() => {
     void Promise.resolve().then(() => {
-      setTf(stored("spxChart.tf", TIMEFRAMES.map((t) => t.key), "1m"));
-      setStyle(stored("spxChart.style", STYLES.map((t) => t.key), "candles"));
+      setTf(stored("spxChart.tf", SHOWN_TIMEFRAMES.map((t) => t.key), "1m"));
+      setStyle(stored("spxChart.style", SHOWN_STYLES.map((t) => t.key), "candles"));
       setShowSma(stored("spxChart.sma", ["on", "off"], "on") === "on");
       setShowPrev(stored("spxChart.prevClose", ["on", "off"], "off") === "on");
     });
@@ -613,7 +616,7 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
         </span>
       </header>
       <div className="flex items-center gap-0.5 overflow-x-auto rounded-lg border border-border bg-page/60 p-1 text-sm" role="toolbar" aria-label="Chart options">
-        {TIMEFRAMES.map((t) => (
+        {SHOWN_TIMEFRAMES.map((t) => (
           <button
             key={t.key}
             onClick={() => {
@@ -627,7 +630,7 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
           </button>
         ))}
         <span className="mx-1 h-5 w-px shrink-0 bg-border" aria-hidden />
-        {STYLES.map((st) => (
+        {SHOWN_STYLES.map((st) => (
           <button
             key={st.key}
             title={st.title}
