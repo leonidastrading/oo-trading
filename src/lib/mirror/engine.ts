@@ -30,6 +30,8 @@ import {
   pastCutoff,
   fillDiff,
   herOrderFor,
+  dayTrades,
+  type DayTrades,
   herSymbolsPnl,
   pnlSince,
   sizeBuy,
@@ -1147,6 +1149,8 @@ export interface MirrorView {
   herLive: Positions | null;
   /** Her open positions with average entry and open P/L, per symbol. */
   herDetail: HerDetail | null;
+  /** Her round trips today per ticker (null when her fills couldn't be read). */
+  herToday: Record<string, DayTrades> | null;
   herError: string | null;
   legs: Legs;
   pending: Pending[];
@@ -1174,11 +1178,28 @@ export async function mirrorView(): Promise<MirrorView> {
   let herLive: Positions | null = null;
   let herDetail: HerDetail | null = null;
   let herError: string | null = null;
+  let herToday: Record<string, DayTrades> | null = null;
   if (c) {
     try {
       if (!s.paused) ({ positions: herLive, detail: herDetail } = await herPositions(c, u.symbols));
     } catch (e) {
       herError = (e as Error).message;
+    }
+    try {
+      const cfg = c;
+      const { dayStart } = etBounds();
+      const res = await cached(`mirror:herday:${dayStart}`, 30_000, () => herFills(cfg, new Date(dayStart).toISOString(), u.symbols));
+      const fills = (res.data ?? []).map((f) => ({ at: Date.parse(f.transaction_time), symbol: f.symbol, qty: (f.side.toLowerCase() === "buy" ? 1 : -1) * Number(f.qty), price: Number(f.price) }));
+      const now = herLive ?? s.her ?? {};
+      if (res.data) {
+        herToday = {};
+        for (const sym of u.symbols) {
+          const mine = fills.filter((f) => f.symbol === sym);
+          herToday[sym] = dayTrades(mine, (now[sym] ?? 0) - mine.reduce((n, f) => n + f.qty, 0));
+        }
+      }
+    } catch {
+      herToday = null;
     }
   }
   let mine: MirrorView["mine"] = null;
@@ -1250,6 +1271,7 @@ export async function mirrorView(): Promise<MirrorView> {
     capValues: !z ? null : { order: Number.isFinite(z.maxOrderDollars) ? z.maxOrderDollars : 0, position: Number.isFinite(z.maxPositionDollars) ? z.maxPositionDollars : 0 },
     her: s.her,
     herDetail,
+    herToday,
     herLive,
     herError,
     legs: Object.fromEntries(legKeys(u).map((k) => [k, s.legs[k] ?? 0])),

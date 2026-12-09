@@ -620,6 +620,52 @@ export function herOrderFor(
   };
 }
 
+export interface DayTrades {
+  /** Round trips closed today (flat → position → flat, or a flip). */
+  trades: number;
+  /** Of those, how many made money. */
+  wins: number;
+  /** A position opened today and still open. */
+  open: boolean;
+}
+
+/**
+ * Her round trips in one ticker today, from her fills (signed: + bought) and what she held at the open.
+ * A trade runs from flat back to flat; a flip closes one and opens the next. A position she already held at
+ * the open isn't counted (its entry price isn't known here); counting starts once she's been flat.
+ */
+export function dayTrades(fills: { at: number; qty: number; price: number }[], startQty: number): DayTrades {
+  const out: DayTrades = { trades: 0, wins: 0, open: false };
+  let pos = startQty;
+  let counting = startQty === 0;
+  let avg = 0;
+  let realized = 0;
+  for (const f of [...fills].sort((a, b) => a.at - b.at)) {
+    let q = f.qty;
+    if (!q) continue;
+    if (pos !== 0 && Math.sign(q) !== Math.sign(pos)) {
+      const closing = Math.min(Math.abs(q), Math.abs(pos));
+      if (counting) realized += closing * (f.price - avg) * Math.sign(pos);
+      pos += Math.sign(q) * closing;
+      q -= Math.sign(q) * closing;
+      if (pos === 0) {
+        if (counting) {
+          out.trades += 1;
+          if (realized > 1e-9) out.wins += 1;
+        }
+        counting = true;
+        realized = 0;
+      }
+    }
+    if (q !== 0) {
+      avg = pos === 0 ? f.price : (avg * Math.abs(pos) + f.price * Math.abs(q)) / (Math.abs(pos) + Math.abs(q));
+      pos += q;
+    }
+  }
+  out.open = counting && pos !== 0;
+  return out;
+}
+
 /** Her orders behind these fills on one side of a symbol, each with its first fill time. */
 export function herOrdersIn(fills: HerFill[], symbol: string, long: boolean): HerOrderSeen[] {
   const m = new Map<string, number>();

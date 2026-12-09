@@ -16,6 +16,7 @@ import {
   legTarget,
   oldPairTarget,
   herOrderFor,
+  dayTrades,
   limitPrice,
   marketSession,
   mirrorOrder,
@@ -483,5 +484,21 @@ describe("herOrderFor (slippage against the order she actually placed)", () => {
   it("copy matches the same side; nothing before my trade means no match", () => {
     expect(herOrderFor({ at: t0 + 120_000, symbol: "SQQQ", side: "BUY" }, fills, "copy")!.qty).toBe(1040);
     expect(herOrderFor({ at: t0 - 60_000, symbol: "SQQQ", side: "SELL" }, fills, "invert")).toBeNull();
+  });
+});
+
+describe("dayTrades (her round trips today)", () => {
+  const f = (at: number, qty: number, price: number) => ({ at, qty, price });
+  it("counts flat → flat round trips, partial exits included, and wins", () => {
+    const r = dayTrades([f(1, 1040, 10), f(2, -500, 10.1), f(3, -540, 10.05), f(4, 200, 20), f(5, -200, 19.9)], 0);
+    expect(r).toEqual({ trades: 2, wins: 1, open: false });
+  });
+  it("a flip closes one trade and opens the next; shorts win when covered lower", () => {
+    const r = dayTrades([f(1, 100, 10), f(2, -300, 11), f(3, 200, 10.5)], 0);
+    expect(r).toEqual({ trades: 2, wins: 2, open: false });
+  });
+  it("a position held at the open isn't counted until she's flat; an open one is flagged", () => {
+    expect(dayTrades([f(1, -100, 10), f(2, 50, 10)], 100)).toEqual({ trades: 0, wins: 0, open: true });
+    expect(dayTrades([], 100)).toEqual({ trades: 0, wins: 0, open: false });
   });
 });

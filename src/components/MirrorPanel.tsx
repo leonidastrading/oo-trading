@@ -433,8 +433,17 @@ export function MirrorPanel() {
                           <th className="py-1 pr-2 font-normal">Ticker</th>
                           <th className="py-1 pr-2 font-normal">Her account</th>
                           <th className="py-1 pr-2 font-normal">My Schwab</th>
-                          <th className="py-1 pr-2 text-right font-normal" title="what the mirror holds against her long position">Mirror vs her long</th>
-                          <th className="py-1 pr-2 text-right font-normal" title="what the mirror holds against her short position">Mirror vs her short</th>
+                          {legDraft ? (
+                            <>
+                              <th className="py-1 pr-2 text-right font-normal" title="what the mirror holds against her long position">Mirror vs her long</th>
+                              <th className="py-1 pr-2 text-right font-normal" title="what the mirror holds against her short position">Mirror vs her short</th>
+                            </>
+                          ) : (
+                            <>
+                              <th className="py-1 pr-2 text-right font-normal" title="her round trips today: flat → position → flat (a flip counts as one closing and one opening)">Her trades today</th>
+                              <th className="py-1 pr-2 text-right font-normal" title="share of her round trips today that made money">Her accuracy</th>
+                            </>
+                          )}
                         </tr>
                       </thead>
                       <tbody>
@@ -452,8 +461,36 @@ export function MirrorPanel() {
                                 {v.mine ? (h ? `${h.qty < 0 ? "short " : ""}${Math.abs(h.qty)} @ ${h.avgPrice.toFixed(2)}` : "0") : "—"}
                                 {h && h.pl !== null && <OpenPl pl={h.pl} shares={h.qty} />}
                               </td>
-                              {legCell(`${sym}+`)}
-                              {legCell(`${sym}-`)}
+                              {legDraft ? (
+                                <>
+                                  {legCell(`${sym}+`)}
+                                  {legCell(`${sym}-`)}
+                                </>
+                              ) : (
+                                (() => {
+                                  const t = v.herToday?.[sym];
+                                  return (
+                                    <>
+                                      <td className="py-1 pr-2 text-right">
+                                        {t ? <b>{t.trades}</b> : "—"}
+                                        {t?.open && <div className="text-xs text-muted">+1 open</div>}
+                                      </td>
+                                      <td className="py-1 pr-2 text-right">
+                                        {t && t.trades > 0 ? (
+                                          <>
+                                            <b className={t.wins / t.trades >= 0.5 ? "text-gain" : "text-loss"}>{Math.round((t.wins / t.trades) * 100)}%</b>
+                                            <div className="text-xs text-muted">
+                                              {t.wins} of {t.trades} won
+                                            </div>
+                                          </>
+                                        ) : (
+                                          <span className="text-muted">—</span>
+                                        )}
+                                      </td>
+                                    </>
+                                  );
+                                })()
+                              )}
                             </tr>
                           );
                         })}
