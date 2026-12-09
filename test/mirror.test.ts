@@ -22,6 +22,7 @@ import {
   mirrorOrder,
   parseAlpacaPositions,
   projectPositions,
+  dollarCurve,
   pnlSince,
   addsFor,
   fillDiff,
@@ -518,5 +519,17 @@ describe("projectPositions", () => {
     const r = projectPositions({ TQQQ: 100 }, [o("sell", 100, 0), o("buy", 50, 50), o("buy", 10, 5, "AAPL")], ["TQQQ"]);
     expect(r.positions).toEqual({ TQQQ: 100 });
     expect(r.filling).toEqual([]);
+  });
+});
+
+describe("dollarCurve", () => {
+  const bars = { SQQQ: [{ t: 60, p: 44.9 }, { t: 120, p: 44.8 }, { t: 180, p: 44.7 }] };
+  it("marks fills at minute closes: a short that gains only rises", () => {
+    const c = dollarCurve([{ at: 50, symbol: "SQQQ", buy: false, qty: 100, price: 44.95 }, { at: 150, symbol: "SQQQ", buy: true, qty: 100, price: 44.8 }], bars, 200, { SQQQ: 44.7 });
+    expect(c.map((p) => p.pl)).toEqual([0, 5, 15, 15, 15, 15]);
+  });
+  it("shares held at the open count from the previous close", () => {
+    const c = dollarCurve([], bars, 200, {}, { SQQQ: 10 }, { SQQQ: 45 }, 0);
+    expect(c.map((p) => p.pl)).toEqual([-1, -2, -3, -3]);
   });
 });

@@ -341,6 +341,61 @@ export function pointsCurve(fills: PtFill[], prices: Record<string, PricePoint[]
   return out;
 }
 
+/**
+ * Dollar P/L through the day from fills alone: shares held at the open marked from the previous close, plus each
+ * fill marked from its price, all at 1-minute closes (and `endPrices` at `end`). It never mixes a position read
+ * with a fills read taken at another moment, so a fresh trade can't make the line jump.
+ */
+export function dollarCurve(
+  fills: PtFill[],
+  prices: Record<string, PricePoint[]>,
+  end: number,
+  endPrices: Record<string, number> = {},
+  start: Positions = {},
+  prevClose: Record<string, number | null> = {},
+  from: number | null = null,
+): { t: number; pl: number }[] {
+  const fs = fills.filter((f) => f.qty > 0 && f.price > 0).sort((a, b) => a.at - b.at);
+  const held = Object.keys(start).filter((s) => start[s]);
+  if (!fs.length && !held.length) return [];
+  const syms = [...new Set([...fs.map((f) => f.symbol), ...held])];
+  const t0 = held.length && from !== null ? Math.min(from, fs[0]?.at ?? from) : (fs[0]?.at ?? from ?? end);
+  const times = new Set<number>(fs.map((f) => f.at));
+  for (const sym of syms) for (const pp of prices[sym] ?? []) if (pp.t > t0 && pp.t < end) times.add(pp.t);
+  times.add(end);
+  const px: Record<string, number> = {};
+  const qty: Record<string, number> = {};
+  const cash: Record<string, number> = {};
+  const cursor: Record<string, number> = {};
+  for (const sym of held) px[sym] = prevClose[sym] ?? prices[sym]?.[0]?.p ?? 0;
+  let fi = 0;
+  const out: { t: number; pl: number }[] = [];
+  for (const t of [...times].sort((a, b) => a - b)) {
+    for (const sym of syms) {
+      const pp = prices[sym] ?? [];
+      let i = cursor[sym] ?? 0;
+      while (i < pp.length && pp[i].t <= t) px[sym] = pp[i++].p;
+      cursor[sym] = i;
+    }
+    while (fi < fs.length && fs[fi].at <= t) {
+      const f = fs[fi++];
+      const d = f.buy ? f.qty : -f.qty;
+      qty[f.symbol] = (qty[f.symbol] ?? 0) + d;
+      cash[f.symbol] = (cash[f.symbol] ?? 0) - d * f.price;
+      if (!(px[f.symbol] > 0)) px[f.symbol] = f.price;
+    }
+    if (t === end) for (const sym of syms) if (endPrices[sym] > 0) px[sym] = endPrices[sym];
+    let pl = 0;
+    for (const sym of syms) {
+      const s0 = start[sym] ?? 0;
+      const p = px[sym] ?? 0;
+      pl += s0 * (p - (prevClose[sym] ?? p)) + (qty[sym] ?? 0) * p + (cash[sym] ?? 0);
+    }
+    out.push({ t, pl: Math.round(pl * 100) / 100 });
+  }
+  return out;
+}
+
 // ---- Sizing ----
 
 export type SizingMode = "shares" | "multiplier" | "match" | "fixed_dollars";

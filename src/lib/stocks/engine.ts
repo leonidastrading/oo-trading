@@ -168,6 +168,8 @@ export interface HeldStock {
   qty: number;
   avgPrice: number;
   marketValue: number;
+  /** Shares held at the last close (signed), when Schwab reports it. */
+  prevQty?: number;
 }
 
 /** Stock/ETF positions in the trading account (Schwab), cached briefly. */
@@ -175,9 +177,13 @@ export async function heldStocks(acct: TradingAccount, force = false): Promise<H
   const load = async () => {
     const raw = await schwabGet<{ securitiesAccount?: { positions?: SchwabPosition[] } }>(`/trader/v1/accounts/${acct.hash}`, { fields: "positions" });
     return (raw.securitiesAccount?.positions ?? [])
-      .map(normalizePosition)
-      .filter((p) => ["EQUITY", "COLLECTIVE_INVESTMENT", "ETF"].includes(p.assetType) && p.qty !== 0)
-      .map((p) => ({ symbol: p.symbol, description: p.description, assetType: p.assetType, qty: p.qty, avgPrice: Math.round(p.avgPrice * 100) / 100, marketValue: p.marketValue }));
+      .map((r) => {
+        const p = normalizePosition(r);
+        const known = r.previousSessionLongQuantity !== undefined || r.previousSessionShortQuantity !== undefined;
+        return { p, prevQty: known ? (r.previousSessionLongQuantity ?? 0) - (r.previousSessionShortQuantity ?? 0) : undefined };
+      })
+      .filter(({ p }) => ["EQUITY", "COLLECTIVE_INVESTMENT", "ETF"].includes(p.assetType) && p.qty !== 0)
+      .map(({ p, prevQty }) => ({ symbol: p.symbol, description: p.description, assetType: p.assetType, qty: p.qty, avgPrice: Math.round(p.avgPrice * 100) / 100, marketValue: p.marketValue, prevQty }));
   };
   if (force) return load();
   return (await cached("stocks:held", 60_000, load)).data ?? [];

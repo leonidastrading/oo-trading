@@ -21,6 +21,8 @@ export interface SchwabPosition {
   currentDayProfitLoss?: number;
   longOpenProfitLoss?: number;
   shortOpenProfitLoss?: number;
+  previousSessionLongQuantity?: number;
+  previousSessionShortQuantity?: number;
   instrument: SchwabInstrument;
 }
 

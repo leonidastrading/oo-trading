@@ -52,6 +52,7 @@ import {
   orderOutcome,
   ENTRY_MERGE_MS,
   pointsCurve,
+  dollarCurve,
   type PtFill,
   type PricePoint,
   type LegEntry,
@@ -321,14 +322,30 @@ async function mySchwabFills(acct: TradingAccount, dayStart: number, symbols: st
     .sort((a, b) => a.time - b.time);
 }
 
-/** My P/L today in these tickers exactly as Schwab counts it: from my real fills and positions (fees aside). */
-async function mySchwabToday(symbols: string[], dayStart: number, last: Record<string, number>, prev: Record<string, number | null>): Promise<{ pl: number; fills: Fill[] }> {
+/**
+ * My P/L today in these tickers as Schwab counts it (fees aside): what I held at the last close (Schwab's
+ * previous-session quantity, remembered for the day) plus today's fills. My positions now are never set against
+ * fills read at another moment (they're cached separately), which made the line jump right after a trade.
+ */
+async function mySchwabToday(symbols: string[], dayStart: number, last: Record<string, number>, prev: Record<string, number | null>): Promise<{ pl: number; fills: Fill[]; start: Positions }> {
   const acct = await tradingAccount();
   const [fills, held] = await Promise.all([mySchwabFills(acct, dayStart, symbols), heldStocks(acct)]);
+  const key = `mirror:mystart:${etBounds().date}`;
+  const saved = ((await store().get<Positions>(key)) ?? {}) as Positions;
+  const start: Positions = { ...saved };
+  let changed = false;
+  for (const h of held) {
+    if (!symbols.includes(h.symbol) || h.prevQty === undefined) continue;
+    if (start[h.symbol] !== h.prevQty) changed = true;
+    start[h.symbol] = h.prevQty;
+  }
+  if (changed) await store().set(key, start, { px: 3 * 86_400_000 });
   const now: Positions = {};
-  for (const h of held) if (symbols.includes(h.symbol)) now[h.symbol] = h.qty;
+  for (const sym of new Set([...Object.keys(start), ...fills.map((f) => f.symbol)])) {
+    now[sym] = (start[sym] ?? 0) + fills.filter((f) => f.symbol === sym).reduce((n, f) => n + f.qty, 0);
+  }
   const pl = herSymbolsPnl(now, fills.map((f) => ({ side: f.qty > 0 ? "buy" : "sell", qty: Math.abs(f.qty), symbol: f.symbol, price: f.price })), last, prev);
-  return { pl, fills };
+  return { pl, fills, start };
 }
 
 interface CurvePoint {
@@ -1327,6 +1344,8 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
   const u = universeOf(s);
   const mine: MirrorPnl["mine"] = { today: null, week: null, trades: trades.filter((t) => t.at >= dayStart).map((t) => ({ ...t, diff: fillDiff(t) })), curve: [], error: null };
   let mk: Awaited<ReturnType<typeof marks>> | null = null;
+  // What I held at the open (live, from Schwab): the dollar curve is rebuilt from it and my fills below.
+  let myStart: Positions | null = null;
   try {
     mk = await marks([...u.symbols, ...trades.map((t) => t.symbol)]);
     const { last, prev } = mk;
@@ -1337,6 +1356,7 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
       const syms = [...new Set([...u.symbols, ...trades.map((t) => t.symbol)])];
       const real = await mySchwabToday(syms, dayStart, last, prev);
       mine.today = real.pl;
+      myStart = real.start;
       const byOrder = new Map<string, Fill[]>();
       for (const f of real.fills) byOrder.set(f.orderId, [...(byOrder.get(f.orderId) ?? []), f]);
       const used = new Set<string>();
@@ -1415,7 +1435,7 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
   try {
     const myFills: PtFill[] = mine.trades.filter((t) => t.shares > 0).map((t) => ({ at: t.at, symbol: t.symbol, buy: t.side === "BUY", qty: t.shares, price: t.price }));
     const herPt: PtFill[] = her.fills.map((f) => ({ at: f.at, symbol: f.symbol, buy: f.side.toLowerCase() === "buy", qty: f.qty, price: f.price }));
-    const syms = [...new Set([...myFills, ...herPt].map((f) => f.symbol))];
+    const syms = [...new Set([...[...myFills, ...herPt].map((f) => f.symbol), ...Object.keys(myStart ?? {}).filter((k) => myStart?.[k])])];
     const bars: Record<string, PricePoint[]> = {};
     await Promise.all(
       syms.map(async (sym) => {
@@ -1427,6 +1447,14 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
     const now = Date.now();
     const last = mk?.last ?? {};
     points.mine = pointsCurve(myFills, bars, now, last);
+    // Live: my dollar curve rebuilt from my Schwab fills at 1-minute closes (ends at "Me today" exactly).
+    if (myStart && mine.today !== null) {
+      const c = dollarCurve(myFills, bars, now, last, myStart, mk?.prev ?? {}, dayStart);
+      if (c.length) {
+        c[c.length - 1].pl = mine.today;
+        mine.curve = c;
+      }
+    }
     points.her = pointsCurve(herPt, bars, now, last);
   } catch (e) {
     points.error = (e as Error).message;
