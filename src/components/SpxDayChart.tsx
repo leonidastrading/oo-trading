@@ -148,6 +148,7 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
   const [daily, setDaily] = useState<SpxDailyData | null>(null);
   const [showSma, setShowSma] = useState(true);
   const [showPrev, setShowPrev] = useState(false);
+  const [showBest, setShowBest] = useState(true);
   // Which SMA periods to draw: chosen in Settings (saved on the server, so every device matches).
   const [smaPeriods, setSmaPeriods] = useState<number[]>(DEFAULT_SMAS);
   useEffect(() => {
@@ -158,7 +159,8 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
   }, []);
   // Keep the viewer's zoom/scroll across data refreshes (reset when the timeframe changes).
   const viewRef = useRef<{ tf: Timeframe; range: { from: number; to: number } | null } | null>(null);
-  const bestPrice = best && best.pnl > 0 ? best.price : null;
+  // Hidden with the "Best close" toggle: no lines, no P/L tags, and the price scale no longer stretches to them.
+  const bestPrice = showBest && best && best.pnl > 0 ? best.price : null;
   const bestHigh = bestPrice !== null && best?.high !== undefined ? best.high : null;
   const bestPnl = best?.pnl ?? 0;
 
@@ -169,6 +171,7 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
       setStyle(stored("spxChart.style", SHOWN_STYLES.map((t) => t.key), "candles"));
       setShowSma(stored("spxChart.sma", ["on", "off"], "on") === "on");
       setShowPrev(stored("spxChart.prevClose", ["on", "off"], "off") === "on");
+      setShowBest(stored("spxChart.bestClose", ["on", "off"], "on") === "on");
     });
   }, []);
 
@@ -676,6 +679,17 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
           className={`shrink-0 rounded-md px-2 py-1 ${showPrev ? "bg-surface-2 text-accent" : "text-ink-2 hover:text-ink"}`}
         >
           Prev close
+        </button>
+        <button
+          onClick={() => {
+            setShowBest(!showBest);
+            store("spxChart.bestClose", showBest ? "off" : "on");
+          }}
+          aria-pressed={showBest}
+          title="Show or hide the best-close lines (dashed) and their P/L"
+          className={`shrink-0 rounded-md px-2 py-1 ${showBest ? "bg-surface-2 text-gain" : "text-ink-2 hover:text-ink"}`}
+        >
+          Best close
         </button>
       </div>
       {(error || (data?.meta.errors.length ?? 0) > 0) && <p className="text-sm text-loss">{error ?? data?.meta.errors.join(" · ")}</p>}
