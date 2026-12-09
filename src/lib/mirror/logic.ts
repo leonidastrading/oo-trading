@@ -191,6 +191,8 @@ export interface LegEntry {
   /** When her entry started (her first fill), and every order of hers counted as part of the entry. */
   at?: number;
   orders?: string[];
+  /** Her entry fills counted so far (fill id → shares): her lot is at least their sum. */
+  lot?: Record<string, number>;
 }
 
 /** Orders of hers that start filling within this long of her first entry fill count as one entry (fast clicks). */
@@ -394,6 +396,60 @@ export function dollarCurve(
     out.push({ t, pl: Math.round(pl * 100) / 100 });
   }
   return out;
+}
+
+/**
+ * Her entry's real size, from her fills: every fill of an entry order, and of any order whose first fill comes
+ * within ENTRY_MERGE_MS of her first entry fill (fast clicks), plus what entry orders still filling have left.
+ * Her lot is never taken from a position read alone, which can land mid-fill (125 of a 1,000-share order made
+ * her lot 125 and my size 8×). Counting is by fill id, so the same fills can be passed again safely.
+ */
+export function countEntry(
+  e: LegEntry,
+  fills: HerFill[],
+  symbol: string,
+  long: boolean,
+  open: HerOpenOrder[] = [],
+): LegEntry {
+  const lot = { ...(e.lot ?? {}) };
+  const orders = new Set([...(e.orders ?? []), ...(e.order ? [e.order] : [])]);
+  let at = e.at;
+  const rel = fills
+    .filter((f) => f.symbol === symbol && (f.side.toLowerCase() === "buy") === long)
+    .sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  for (const f of rel) {
+    const id = f.orderId ?? f.id;
+    const t = f.at ?? 0;
+    if (at === undefined && orders.has(id) && t) at = t;
+    const inWindow = at !== undefined && t > 0 && t >= at - 15_000 && t - at <= ENTRY_MERGE_MS;
+    if (!orders.has(id) && !inWindow) continue;
+    orders.add(id);
+    lot[f.id] = f.qty;
+  }
+  const filled = Object.values(lot).reduce((n, q) => n + q, 0);
+  const left = open
+    .filter((o) => orders.has(o.id) && o.symbol === symbol && (o.side.toLowerCase() === "buy") === long)
+    .reduce((n, o) => n + Math.max(o.qty - o.filled, 0), 0);
+  return { ...e, at, orders: [...orders], lot, herLot: Math.max(e.herLot, filled + left) };
+}
+
+/**
+ * When her current run on one side of a ticker began (her last move from flat), from today's fills and what she
+ * holds now: the time of that first fill, or null when she has held it since before today's first fill.
+ */
+export function entryStart(fills: HerFill[], symbol: string, long: boolean, nowQty: number): number | null {
+  const rel = fills.filter((f) => f.symbol === symbol).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  const signed = (f: HerFill) => (f.side.toLowerCase() === "buy" ? f.qty : -f.qty);
+  let pos = nowQty - rel.reduce((n, f) => n + signed(f), 0);
+  let start: number | null = null;
+  for (const f of rel) {
+    const side = (p: number) => (long ? p > 0 : p < 0);
+    const before = pos;
+    pos += signed(f);
+    if (!side(before) && side(pos)) start = f.at ?? null;
+    if (!side(pos)) start = null;
+  }
+  return start;
 }
 
 // ---- Sizing ----

@@ -23,6 +23,8 @@ import {
   parseAlpacaPositions,
   projectPositions,
   dollarCurve,
+  countEntry,
+  entryStart,
   pnlSince,
   addsFor,
   fillDiff,
@@ -531,5 +533,33 @@ describe("dollarCurve", () => {
   it("shares held at the open count from the previous close", () => {
     const c = dollarCurve([], bars, 200, {}, { SQQQ: 10 }, { SQQQ: 45 }, 0);
     expect(c.map((p) => p.pl)).toEqual([-1, -2, -3, -3]);
+  });
+});
+
+describe("countEntry", () => {
+  const f = (id: string, orderId: string, qty: number, at: number, side = "buy") => ({ id, orderId, symbol: "TQQQ", side, qty, at });
+  it("an entry recorded mid-fill (125 of 1,000) counts the whole order", () => {
+    const e = { order: "A", orders: ["A"], herLot: 125, mine: 100, at: 1000, lot: {} };
+    const n = countEntry(e, [f("1", "A", 125, 1000), f("2", "A", 500, 1500), f("3", "A", 375, 2000)], "TQQQ", true);
+    expect(n.herLot).toBe(1000);
+    // Passing the same fills again changes nothing.
+    expect(countEntry(n, [f("2", "A", 500, 1500)], "TQQQ", true).herLot).toBe(1000);
+  });
+  it("adds what an entry order still has to fill; a later separate order isn't the entry", () => {
+    const e = { order: "A", orders: ["A"], herLot: 30, mine: 100, at: 1000, lot: {} };
+    const n = countEntry(e, [f("1", "A", 30, 1000), f("9", "B", 500, 60_000)], "TQQQ", true, [{ id: "A", symbol: "TQQQ", side: "buy", qty: 1040, filled: 30 }]);
+    expect(n.herLot).toBe(1040);
+  });
+  it("an entry with no order ids finds its fills by time", () => {
+    const e = { order: null, herLot: 125, mine: 100, at: 1000 };
+    expect(countEntry(e, [f("1", "A", 125, 1000), f("2", "A", 875, 3000), f("0", "Z", 50, -100_000)], "TQQQ", true).herLot).toBe(1000);
+  });
+});
+
+describe("entryStart", () => {
+  const f = (qty: number, at: number, side: string) => ({ id: String(at), orderId: null, symbol: "TQQQ", side, qty, at });
+  it("finds her last move from flat on that side", () => {
+    expect(entryStart([f(500, 1, "buy"), f(500, 2, "sell"), f(125, 3, "buy"), f(875, 4, "buy")], "TQQQ", true, 1000)).toBe(3);
+    expect(entryStart([f(100, 5, "buy")], "TQQQ", true, 600)).toBe(null);
   });
 });

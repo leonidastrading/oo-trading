@@ -53,6 +53,8 @@ import {
   ENTRY_MERGE_MS,
   pointsCurve,
   dollarCurve,
+  countEntry,
+  entryStart,
   type PtFill,
   type PricePoint,
   type LegEntry,
@@ -495,7 +497,7 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     s.legs[intent.leg] = Math.max(0, (s.legs[intent.leg] ?? 0) + (intent.open ? shares : -shares));
     if (intent.open && intent.entry) {
       const e = intent.entry;
-      s.legEntry[intent.leg] = { order: e.order, herLot: e.herLot, mine: shares, at: e.at, orders: e.orders ?? (e.order ? [e.order] : []) };
+      s.legEntry[intent.leg] = { order: e.order, herLot: e.herLot, mine: shares, at: e.at, orders: e.orders ?? (e.order ? [e.order] : []), lot: (e.orders ?? []).length || e.order ? {} : undefined };
     }
   }
   return true;
@@ -643,7 +645,7 @@ async function reconcile(ctx: Ctx, positions: Positions, prices: Record<string, 
     if (want.target === "open") {
       // In approve mode only closes are caught up (an open you rejected isn't asked again every minute).
       if (noOpens || mode === "approve") continue;
-      intent = { ...base, side: short ? "SELL_SHORT" : "BUY", open: true, shares: null, adds: 1, entry: { order: null, herLot: want.herSide }, why: `check: her ${what} ${her} is ${want.herSide}, you have none` };
+      intent = { ...base, side: short ? "SELL_SHORT" : "BUY", open: true, shares: null, adds: 1, entry: { order: null, herLot: want.herSide, at: Date.now() }, why: `check: her ${what} ${her} is ${want.herSide}, you have none` };
     } else if (want.target > held) {
       if (noOpens || mode === "approve") continue;
       intent = { ...base, side: short ? "SELL_SHORT" : "BUY", open: true, shares: null, fixedShares: want.target - held, adds: 1, why: `check: her ${what} ${her} is ${want.herSide}, you should hold ${want.target} (have ${held})` };
@@ -736,7 +738,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       const u = universeOf(s);
       // Both reads at once: every millisecond here is time behind her fill.
       // Her orders count in full from their first fill (herTarget): one trade of mine per order of hers.
-      const [{ positions, prices, filling }, fills] = await Promise.all([herTarget(c, u.symbols), herFills(c, s.cursor, u.symbols)]);
+      const [{ positions, prices, filling, orders: herOpen }, fills] = await Promise.all([herTarget(c, u.symbols), herFills(c, s.cursor, u.symbols)]);
       const seen = new Set(s.seenFills);
       const newFills: HerFill[] = [];
       for (const f of fills) {
@@ -752,6 +754,30 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       }
       s.seenFills = [...seen].slice(-300);
       if (filling.length && newFills.length) log.add(`Her order still filling (${filling.join(", ")}): following the whole order now`);
+      // Her entry sizes from her fills (countEntry). An entry recorded before this was counted gets its fills
+      // from today's history once.
+      s.legEntry ??= {};
+      const fixLots = async (pass: HerFill[]) => {
+        let today: HerFill[] | null = null;
+        for (const leg of Object.keys(s.legEntry)) {
+          const e = s.legEntry[leg];
+          if (!e || !((s.legs[leg] ?? 0) > 0)) continue;
+          const sym = legHer(leg);
+          const long = leg.endsWith("+");
+          let src = pass;
+          let base = e;
+          if (e.lot === undefined) {
+            today ??= (await herFills(c, new Date(etBounds().dayStart).toISOString(), u.symbols)).map((f) => ({ id: f.id, orderId: f.order_id ?? null, symbol: f.symbol, side: f.side, qty: Number(f.qty) || 0, at: Date.parse(f.transaction_time) || 0 }));
+            src = today;
+            const st = entryStart(today, sym, long, positions[sym] ?? 0);
+            if (st !== null && (e.at === undefined || !(e.orders ?? []).length)) base = { ...e, at: st };
+          }
+          const n = countEntry(base, src, sym, long, herOpen);
+          if (n.herLot !== e.herLot) log.add(`Her ${long ? "long" : "short"} ${sym} entry counted from her fills: ${e.herLot} → ${n.herLot} shares (your ${e.mine} stand for that)`, "warn");
+          s.legEntry[leg] = n;
+        }
+      };
+      await fixLots(newFills);
 
       const d = diffPositions(s.her, positions, s.legs, s.direction, u);
       if (d.baselined.length) log.add(`Baseline recorded (no trade): ${d.baselined.map((x) => `${x} ${positions[x] ?? 0}`).join(", ")}`);
@@ -829,6 +855,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       // (a skipped or failed order, an order that never filled), so nothing stays skipped.
       // How my earlier orders ended up (a GET per order) only on the minute cron: a fill-triggered check frees the
       // lock for her next fill as soon as its own order is out.
+      await fixLots(newFills);
       if (marketSession(sessionNow()) !== "closed") await reconcile(ctx, positions, prices, u, touched, proportional, source === "cron");
       s.her = { ...positions };
       for (const k of Object.keys(s.her)) if (!u.symbols.includes(k)) delete s.her[k];

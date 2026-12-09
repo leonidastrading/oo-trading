@@ -61,10 +61,13 @@ export async function herOpenOrders(c: MirrorConfig, symbols: string[]): Promise
  * projectPositions), so her one order is one trade of mine, and a closing order closes me on its first piece.
  * `actual` is what she holds right now; `filling` names the orders counted ahead.
  */
-export async function herTarget(c: MirrorConfig, symbols: string[]): Promise<{ positions: Positions; actual: Positions; prices: Record<string, number>; filling: string[] }> {
-  const [pos, orders] = await Promise.all([herPositions(c, symbols), herOpenOrders(c, symbols)]);
+export async function herTarget(c: MirrorConfig, symbols: string[]): Promise<{ positions: Positions; actual: Positions; prices: Record<string, number>; filling: string[]; orders: HerOpenOrder[] }> {
+  // Positions first, then orders: if a fill lands in between, the order looks further along than the position
+  // and she reads a little short (a later check catches up), never long.
+  const pos = await herPositions(c, symbols);
+  const orders = await herOpenOrders(c, symbols);
   const p = projectPositions(pos.positions, orders, symbols);
-  return { positions: p.positions, actual: pos.positions, prices: pos.prices, filling: p.filling };
+  return { positions: p.positions, actual: pos.positions, prices: pos.prices, filling: p.filling, orders };
 }
 
 /**
