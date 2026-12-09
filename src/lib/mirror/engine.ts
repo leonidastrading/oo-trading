@@ -54,6 +54,7 @@ import {
   pointsCurve,
   dollarCurve,
   countEntry,
+  guardReductions,
   entryStart,
   type PtFill,
   type PricePoint,
@@ -112,6 +113,10 @@ export interface MirrorState {
   legEntry: Record<string, LegEntry>;
   /** Per leg: don't retry a failed catch-up order before this time (ms). */
   legRetryAt: Record<string, number>;
+  /** Her recent fills (symbol, side, time), kept a few minutes: evidence that a smaller position of hers is real. */
+  herRecent?: { symbol: string; side: string; at: number }[];
+  /** Since when a smaller reading of hers has been held back for lack of a fill behind it (see guardReductions). */
+  herHeldSince?: Record<string, number>;
   /** Dollar caps set on the dashboard (0 = no cap); missing = MAX_ORDER_DOLLARS / MAX_POSITION_DOLLARS. */
   caps?: { order: number; position: number } | null;
   /** Set once the counts were moved from the old pair rule (her long TQQQ -> long SQQQ) to same-ticker trading. */
@@ -738,7 +743,8 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       const u = universeOf(s);
       // Both reads at once: every millisecond here is time behind her fill.
       // Her orders count in full from their first fill (herTarget): one trade of mine per order of hers.
-      const [{ positions, prices, filling, orders: herOpen }, fills] = await Promise.all([herTarget(c, u.symbols), herFills(c, s.cursor, u.symbols)]);
+      // eslint-disable-next-line prefer-const
+      let [{ positions, prices, filling, orders: herOpen }, fills] = await Promise.all([herTarget(c, u.symbols), herFills(c, s.cursor, u.symbols)]);
       const seen = new Set(s.seenFills);
       const newFills: HerFill[] = [];
       for (const f of fills) {
@@ -779,6 +785,22 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       };
       await fixLots(newFills);
 
+      // A smaller position of hers counts only with a sale of hers behind it: a read that lands mid-update must not
+      // make the mirror sell and then buy back.
+      const nowMs = Date.now();
+      s.herRecent = [...(s.herRecent ?? []), ...newFills.map((f) => ({ symbol: f.symbol, side: f.side.toLowerCase(), at: f.at || nowMs }))].filter((f) => nowMs - f.at < 180_000).slice(-200);
+      const g = guardReductions(
+        s.her,
+        positions,
+        u.symbols,
+        (sym, side) => (s.herRecent ?? []).some((f) => f.symbol === sym && f.side === side) || herOpen.some((o) => o.symbol === sym && o.side.toLowerCase() === side && o.filled > 0),
+        s.herHeldSince ?? {},
+        nowMs,
+      );
+      const newlyHeld = Object.keys(g.since).some((k) => !(s.herHeldSince ?? {})[k]);
+      s.herHeldSince = g.since;
+      if (newlyHeld) log.add(`Her position read smaller with no sale of hers behind it (${g.held.join(", ")}): waiting for her fills before trading`);
+      positions = g.accepted;
       const d = diffPositions(s.her, positions, s.legs, s.direction, u);
       if (d.baselined.length) log.add(`Baseline recorded (no trade): ${d.baselined.map((x) => `${x} ${positions[x] ?? 0}`).join(", ")}`);
       for (const n of d.notes) log.add(n);

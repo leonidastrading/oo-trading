@@ -24,6 +24,7 @@ import {
   projectPositions,
   dollarCurve,
   countEntry,
+  guardReductions,
   entryStart,
   pnlSince,
   addsFor,
@@ -571,5 +572,20 @@ describe("addsFor with her order still filling", () => {
     const a = addsFor([f("1", 30)], "TQQQ", true, {}, 0.1, open);
     expect(a.multShares).toBe(100);
     expect(addsFor([f("2", 970)], "TQQQ", true, a.tracks, 0.1).multShares).toBe(0);
+  });
+});
+
+describe("guardReductions", () => {
+  const syms = ["TQQQ"];
+  it("holds a smaller reading with no sale of hers behind it, then accepts it after the grace time", () => {
+    const g = guardReductions({ TQQQ: 1000 }, { TQQQ: 994 }, syms, () => false, {}, 1000);
+    expect(g.accepted.TQQQ).toBe(1000);
+    expect(guardReductions({ TQQQ: 1000 }, { TQQQ: 994 }, syms, () => false, g.since, 70_000).accepted.TQQQ).toBe(994);
+  });
+  it("accepts a smaller reading when she sold, and any larger one", () => {
+    expect(guardReductions({ TQQQ: 1000 }, { TQQQ: 0 }, syms, (_s, side) => side === "sell", {}, 1).accepted.TQQQ).toBe(0);
+    expect(guardReductions({ TQQQ: 1000 }, { TQQQ: 1040 }, syms, () => false, {}, 1).accepted.TQQQ).toBe(1040);
+    // A short shrinks through her buys.
+    expect(guardReductions({ TQQQ: -500 }, { TQQQ: -400 }, syms, (_s, side) => side === "sell", {}, 1).accepted.TQQQ).toBe(-500);
   });
 });

@@ -421,7 +421,7 @@ export function countEntry(
     const id = f.orderId ?? f.id;
     const t = f.at ?? 0;
     if (at === undefined && orders.has(id) && t) at = t;
-    const inWindow = at !== undefined && t > 0 && t >= at - 15_000 && t - at <= ENTRY_MERGE_MS;
+    const inWindow = at !== undefined && t > 0 && t >= at - 2_000 && t - at <= ENTRY_MERGE_MS;
     if (!orders.has(id) && !inWindow) continue;
     orders.add(id);
     lot[f.id] = f.qty;
@@ -450,6 +450,40 @@ export function entryStart(fills: HerFill[], symbol: string, long: boolean, nowQ
     if (!side(pos)) start = null;
   }
   return start;
+}
+
+/**
+ * Her position can only shrink through her own fills. A reading that shows her smaller (or flipped) with no sale
+ * of hers behind it (no recent fill on the reducing side, no reducing order filling) is a read that landed
+ * between her fills and her position updating: keep the last accepted value instead of trading on it. If the
+ * smaller value is still there after `graceMs`, accept it anyway (her fills may simply be late).
+ */
+export function guardReductions(
+  prev: Positions | null,
+  now: Positions,
+  symbols: string[],
+  hasReducer: (symbol: string, side: "buy" | "sell") => boolean,
+  since: Record<string, number>,
+  nowMs: number,
+  graceMs = 60_000,
+): { accepted: Positions; held: string[]; since: Record<string, number> } {
+  const accepted: Positions = { ...now };
+  const held: string[] = [];
+  const out: Record<string, number> = {};
+  if (!prev) return { accepted, held, since: out };
+  for (const sym of symbols) {
+    if (!(sym in prev)) continue;
+    const p = prev[sym] ?? 0;
+    const n = now[sym] ?? 0;
+    const shrinks = p !== 0 && (Math.sign(n) !== Math.sign(p) || Math.abs(n) < Math.abs(p));
+    if (!shrinks || hasReducer(sym, p > 0 ? "sell" : "buy")) continue;
+    const first = since[sym] ?? nowMs;
+    if (nowMs - first >= graceMs) continue;
+    out[sym] = first;
+    accepted[sym] = p;
+    held.push(`${sym} ${p} → ${n}`);
+  }
+  return { accepted, held, since: out };
 }
 
 // ---- Sizing ----
