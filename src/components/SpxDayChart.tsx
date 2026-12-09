@@ -671,17 +671,6 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
         )}
         <button
           onClick={() => {
-            setShowPrev(!showPrev);
-            store("spxChart.prevClose", showPrev ? "off" : "on");
-          }}
-          aria-pressed={showPrev}
-          title="Show or hide the previous session's close (yellow line)"
-          className={`shrink-0 rounded-md px-2 py-1 ${showPrev ? "bg-surface-2 text-accent" : "text-ink-2 hover:text-ink"}`}
-        >
-          Prev close
-        </button>
-        <button
-          onClick={() => {
             setShowBest(!showBest);
             store("spxChart.bestClose", showBest ? "off" : "on");
           }}
@@ -690,6 +679,17 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
           className={`shrink-0 rounded-md px-2 py-1 ${showBest ? "bg-surface-2 text-gain" : "text-ink-2 hover:text-ink"}`}
         >
           Best close
+        </button>
+        <button
+          onClick={() => {
+            setShowPrev(!showPrev);
+            store("spxChart.prevClose", showPrev ? "off" : "on");
+          }}
+          aria-pressed={showPrev}
+          title="Show or hide the previous session's close (yellow line)"
+          className={`shrink-0 rounded-md px-2 py-1 ${showPrev ? "bg-surface-2 text-accent" : "text-ink-2 hover:text-ink"}`}
+        >
+          Prev close
         </button>
       </div>
       {(error || (data?.meta.errors.length ?? 0) > 0) && <p className="text-sm text-loss">{error ?? data?.meta.errors.join(" · ")}</p>}
