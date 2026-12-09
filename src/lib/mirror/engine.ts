@@ -827,7 +827,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       const ctx: Ctx = { c, sizing, s, log, mode };
       // Multiplier / match: one add per order of hers; later pieces of an order already followed add nothing.
       for (const i of intents.filter((x) => x.open && !proportional)) {
-        const a = addsFor(newFills, i.herSymbol, i.leg.endsWith("+"), s.herOrders ?? {}, ctx.sizing.multiplier);
+        const a = addsFor(newFills, i.herSymbol, i.leg.endsWith("+"), s.herOrders ?? {}, ctx.sizing.multiplier, herOpen);
         s.herOrders = a.tracks;
         i.adds = a.adds;
         i.multShares = a.known ? a.multShares : null;
@@ -841,7 +841,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
           continue;
         }
         if (i.open && ctx.sizing.mode === "multiplier" && i.multShares === 0) {
-          log.add(`Her order so far × ${ctx.sizing.multiplier} doesn't reach the next whole share yet: no ${i.symbol} (${i.why})`);
+          log.add(`Already sized for her whole order × ${ctx.sizing.multiplier} (or it doesn't reach the next whole share yet): no new ${i.symbol} (${i.why})`);
           continue;
         }
         // Her latest fill counts as the trigger only if it is recent (her position can also change without one).
@@ -1496,7 +1496,7 @@ export async function setMockPositions(v: string, order?: string, openOrders?: s
   if (openOrders !== undefined)
     await store().set("mirror:mock:orders", openOrders.split(",").filter(Boolean).map((x, i) => {
       const [symbol, side, qty, filled] = x.split(":");
-      return { id: `oo${i}`, symbol, side, qty, filled_qty: filled };
+      return { id: order ? `${order}-${symbol}` : `oo${i}`, symbol, side, qty, filled_qty: filled };
     }));
   // Also record the change as her fills (price a little off the mock quote), like Alpaca would.
   const parse = (x: string | null) => Object.fromEntries(String(x ?? "").split(",").filter(Boolean).map((p) => [p.split(":")[0], Number(p.split(":")[1])]));

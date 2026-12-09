@@ -563,3 +563,13 @@ describe("entryStart", () => {
     expect(entryStart([f(100, 5, "buy")], "TQQQ", true, 600)).toBe(null);
   });
 });
+
+describe("addsFor with her order still filling", () => {
+  it("0.1x sizes her whole order on its first piece, later pieces add nothing", () => {
+    const f = (id: string, qty: number) => ({ id, orderId: "A", symbol: "TQQQ", side: "buy", qty, at: 1 });
+    const open = [{ id: "A", symbol: "TQQQ", side: "buy", qty: 1000, filled: 30 }];
+    const a = addsFor([f("1", 30)], "TQQQ", true, {}, 0.1, open);
+    expect(a.multShares).toBe(100);
+    expect(addsFor([f("2", 970)], "TQQQ", true, a.tracks, 0.1).multShares).toBe(0);
+  });
+});

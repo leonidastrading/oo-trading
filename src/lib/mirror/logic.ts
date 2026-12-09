@@ -824,7 +824,7 @@ export interface OrderTrack {
 
 /**
  * Size an opening intent from the new fills behind it. `adds` counts her orders not seen before (so later pieces
- * of an order add nothing); `multShares` is what her orders' running totals × multiplier now owe, minus what was
+ * of an order add nothing); `multShares` is what her orders (at full size while still filling, see `open`) × multiplier now owe, minus what was
  * already sized for them (so pieces don't each round down to 0). known = false when no matching fill is found
  * (her position moved without one): the caller then treats it as one new add.
  */
@@ -834,6 +834,7 @@ export function addsFor(
   long: boolean,
   tracks: Record<string, OrderTrack>,
   multiplier: number,
+  open: HerOpenOrder[] = [],
 ): { known: boolean; adds: number; multShares: number; orders: string[]; tracks: Record<string, OrderTrack> } {
   const rel = newFills.filter((f) => f.symbol === symbol && (long ? f.side.toLowerCase() === "buy" : f.side.toLowerCase() !== "buy"));
   const next = { ...tracks };
@@ -845,7 +846,9 @@ export function addsFor(
   for (const [id, qty] of byOrder) {
     const t = next[id] ? { ...next[id] } : (adds++, { cum: 0, mine: 0 });
     t.cum += qty;
-    const want = Math.floor(t.cum * multiplier + 1e-9);
+    // An order still filling counts at its full size: one order of mine for her whole order, on its first piece.
+    const full = open.find((o) => o.id === id)?.qty ?? 0;
+    const want = Math.floor(Math.max(t.cum, full) * multiplier + 1e-9);
     multShares += Math.max(want - t.mine, 0);
     t.mine = Math.max(want, t.mine);
     next[id] = t;
