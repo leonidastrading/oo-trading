@@ -25,7 +25,11 @@ export default function PnlPage() {
   const last = weeks[weeks.length - 1];
   const totalPl = weeks.reduce((s, w) => s + w.pl, 0);
   const invested = (first?.startEquity ?? 0) + weeks.reduce((s, w) => s + Math.max(w.transfers, 0), 0);
-  const totalPct = invested > 0 ? totalPl / invested : null;
+  // Since the start: account value now against the money put in (deposits − withdrawals), so open positions count.
+  const nowEquity = data?.netLiq ?? last?.endEquity ?? null;
+  const netIn = (first?.startEquity ?? 0) + weeks.reduce((s, w) => s + w.transfers, 0);
+  const sinceChange = weeks.length && nowEquity !== null ? nowEquity - netIn : null;
+  const sincePct = invested > 0 && sinceChange !== null ? sinceChange / invested : null;
   const hasTransfers = weeks.some((w) => w.transfers !== 0);
   const anyEstimated = weeks.some((w) => w.estimated);
 
@@ -51,9 +55,9 @@ export default function PnlPage() {
         />
         <Tile
           label={first ? `Since ${weekLabel(first.week, first.week).split(" – ")[0]}` : "Since start"}
-          value={money(weeks.length ? totalPl : null, { sign: true })}
-          tone={toneOf(totalPl)}
-          sub={signedPct(totalPct)}
+          value={money(sinceChange, { sign: true })}
+          tone={toneOf(sinceChange ?? undefined)}
+          sub={`${signedPct(sincePct)} account value vs money in · closed trades ${money(totalPl, { sign: true })}`}
         />
         <Tile
           label="Weeks up / down"
