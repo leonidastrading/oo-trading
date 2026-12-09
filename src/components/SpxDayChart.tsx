@@ -2,7 +2,6 @@
 
 import { DEFAULT_SMAS, smaColors } from "@/lib/chartSmas";
 import {
-  BarSeries,
   CandlestickSeries,
   ColorType,
   createChart,
@@ -64,15 +63,8 @@ const TIMEFRAMES = [
   { key: "D", min: 0 },
 ] as const;
 type Timeframe = (typeof TIMEFRAMES)[number]["key"];
-type Style = "bars" | "candles" | "line";
-const STYLES: { key: Style; icon: string; title: string }[] = [
-  { key: "bars", icon: "┤├", title: "Bars" },
-  { key: "candles", icon: "▮▯", title: "Candles" },
-  { key: "line", icon: "╱╲", title: "Line" },
-];
-// Offered in the toolbar: the daily view and OHLC bars were removed from the Live tab's chart.
+// Offered in the toolbar: no daily view on the Live tab's chart. Candles only.
 const SHOWN_TIMEFRAMES = TIMEFRAMES.filter((t) => t.key !== "D");
-const SHOWN_STYLES = STYLES.filter((t) => t.key !== "bars");
 
 function stored<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
   try {
@@ -126,7 +118,6 @@ export interface BestCloseLine {
 /** The chart's main series and its bars, so the live quote can move the last candle between candle fetches. */
 interface LiveSeries {
   series: ISeriesApi<SeriesType>;
-  style: Style;
   isDaily: boolean;
   bars: Ohlc[];
   anchor: number;
@@ -144,7 +135,6 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
   const chartRef = useRef<IChartApi | null>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const [tf, setTf] = useState<Timeframe>("1m");
-  const [style, setStyle] = useState<Style>("candles");
   const [daily, setDaily] = useState<SpxDailyData | null>(null);
   const [showSma, setShowSma] = useState(true);
   const [showPrev, setShowPrev] = useState(false);
@@ -168,7 +158,6 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
   useEffect(() => {
     void Promise.resolve().then(() => {
       setTf(stored("spxChart.tf", SHOWN_TIMEFRAMES.map((t) => t.key), "1m"));
-      setStyle(stored("spxChart.style", SHOWN_STYLES.map((t) => t.key), "candles"));
       setShowSma(stored("spxChart.sma", ["on", "off"], "on") === "on");
       setShowPrev(stored("spxChart.prevClose", ["on", "off"], "off") === "on");
       setShowBest(stored("spxChart.bestClose", ["on", "off"], "on") === "on");
@@ -232,18 +221,9 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
     if (!isDaily) {
       for (let t = (bars[bars.length - 1]?.time ?? anchor - step) + step; t <= sessionEnd; t += step) whitespace.push({ time: t as UTCTimestamp });
     }
-    let series: ISeriesApi<SeriesType>;
-    if (style === "line") {
-      series = chart.addSeries(LineSeries, { color: css("--spot", "#3987e5"), lineWidth: 2, priceLineVisible: true });
-      series.setData([...bars.map((b) => ({ time: b.time as UTCTimestamp, value: b.close })), ...whitespace]);
-    } else if (style === "bars") {
-      series = chart.addSeries(BarSeries, { upColor: gain, downColor: loss, thinBars: false });
-      series.setData([...bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })), ...whitespace]);
-    } else {
-      series = chart.addSeries(CandlestickSeries, { upColor: gain, downColor: loss, borderVisible: false, wickUpColor: gain, wickDownColor: loss });
-      series.setData([...bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })), ...whitespace]);
-    }
-    liveRef.current = { series, style, isDaily, bars: [...bars], anchor, shift, step, sessionEnd, dayStart };
+    const series: ISeriesApi<SeriesType> = chart.addSeries(CandlestickSeries, { upColor: gain, downColor: loss, borderVisible: false, wickUpColor: gain, wickDownColor: loss });
+    series.setData([...bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })), ...whitespace]);
+    liveRef.current = { series, isDaily, bars: [...bars], anchor, shift, step, sessionEnd, dayStart };
     // Faint SMA lines of daily closes (the 4/5/8/10-day SMAs the strategies' filters use). Intraday each point is
     // the SMA as it stands at that bar: the prior N−1 daily closes plus the bar's own price as today's close.
     if (showSma && daily?.bars.length) {
@@ -580,7 +560,7 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
       chart.remove();
       chartRef.current = null;
     };
-  }, [data, daily, tf, style, bestPrice, bestHigh, bestPnl, names, showSma, smaPeriods, showPrev]);
+  }, [data, daily, tf, bestPrice, bestHigh, bestPnl, names, showSma, smaPeriods, showPrev]);
 
   // Between candle fetches (every minute), move the last candle with the live SPX quote (every 15 s on Live).
   const spotLast = spot?.last ?? null;
@@ -600,11 +580,7 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
     }
     const whitespace: { time: UTCTimestamp }[] = [];
     if (!L.isDaily) for (let w = L.bars[L.bars.length - 1].time + L.step; w <= L.sessionEnd; w += L.step) whitespace.push({ time: w as UTCTimestamp });
-    const rows =
-      L.style === "line"
-        ? L.bars.map((b) => ({ time: b.time as UTCTimestamp, value: b.close }))
-        : L.bars.map((b) => ({ ...b, time: b.time as UTCTimestamp }));
-    L.series.setData([...rows, ...whitespace]);
+    L.series.setData([...L.bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })), ...whitespace]);
   }, [spotLast, spotTime]);
 
   const dateLabel = data ? new Date(data.date + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" }) : "";
@@ -630,22 +606,6 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
             className={`shrink-0 rounded-md px-2 py-1 ${tf === t.key ? "bg-surface-2 text-ink" : "text-ink-2 hover:text-ink"}`}
           >
             {t.key}
-          </button>
-        ))}
-        <span className="mx-1 h-5 w-px shrink-0 bg-border" aria-hidden />
-        {SHOWN_STYLES.map((st) => (
-          <button
-            key={st.key}
-            title={st.title}
-            aria-label={st.title}
-            onClick={() => {
-              setStyle(st.key);
-              store("spxChart.style", st.key);
-            }}
-            aria-pressed={style === st.key}
-            className={`shrink-0 rounded-md px-2 py-1 font-mono ${style === st.key ? "bg-surface-2 text-ink" : "text-ink-2 hover:text-ink"}`}
-          >
-            {st.icon}
           </button>
         ))}
         <span className="mx-1 h-5 w-px shrink-0 bg-border" aria-hidden />
