@@ -118,7 +118,7 @@ export default function PnlPage() {
                   <span className="whitespace-nowrap">{weekLabel(w.week, w.end)}</span>
                   {w.estimated && <span className="ml-1 text-xs text-muted">*</span>}
                   {w.current && <span className="block text-xs text-spot">● this week</span>}
-                  {w.transfers !== 0 && <span className="block text-xs text-muted md:hidden">{money(w.transfers, { sign: true })} deposited</span>}
+                  {w.transfers !== 0 && <span className="block text-xs text-muted md:hidden">{w.transfers > 0 ? `${money(w.transfers)} deposited` : `${money(-w.transfers)} withdrawn`}</span>}
                 </td>
                 <td className="num hidden md:table-cell">{money(w.startEquity)}</td>
                 <td className="num">{money(w.endEquity)}</td>
