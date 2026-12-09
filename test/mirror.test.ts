@@ -474,7 +474,7 @@ describe("herOrderFor (slippage against the order she actually placed)", () => {
   ];
   it("matches my short sale to her latest buy order, at that order's average price", () => {
     const m = herOrderFor({ at: t0 + 120_000, symbol: "SQQQ", side: "SELL" }, fills, "invert");
-    expect(m).toMatchObject({ qty: 1040, at: t0 + 60_000 });
+    expect(m).toMatchObject({ qty: 1040, at: t0 + 61_000 });
     expect(m!.price).toBeCloseTo((600 * 46.2 + 440 * 46.25) / 1040, 4);
   });
   it("matches my cover to her sale, not to a later buy", () => {

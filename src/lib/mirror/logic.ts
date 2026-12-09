@@ -596,7 +596,7 @@ export interface HerFillRow {
 /**
  * The order of hers that one of my trades mirrored: her latest order in that ticker, on the matching side
  * (invert: her buy for my short sale or sale, her sale for my buy; copy: the same side), whose fills started
- * by my trade (2 s of clock slack). Its price is the average of all that order's fills, its time the first.
+ * by my trade (2 s of clock slack). Its price is the average of all that order's fills; its time is her latest fill of it by my trade (the one I was answering).
  * The mirror can act on her position before Alpaca reports the fill, so this is matched afterwards from her
  * actual fills rather than taken from whatever fill price the mirror had seen when it traded.
  */
@@ -614,7 +614,8 @@ export function herOrderFor(
   const qty = group.reduce((n, f) => n + f.qty, 0);
   return {
     price: Math.round((group.reduce((n, f) => n + f.qty * f.price, 0) / qty) * 10000) / 10000,
-    at: Math.min(...group.map((f) => f.at)),
+    // The fill my trade was answering: her latest fill of that order by then, not the order's first.
+    at: Math.max(...group.filter((f) => f.at <= t.at + 2000).map((f) => f.at)),
     qty,
   };
 }
