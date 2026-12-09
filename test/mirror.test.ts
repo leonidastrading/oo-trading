@@ -589,3 +589,11 @@ describe("guardReductions", () => {
     expect(guardReductions({ TQQQ: -500 }, { TQQQ: -400 }, syms, (_s, side) => side === "sell", {}, 1).accepted.TQQQ).toBe(-500);
   });
 });
+
+describe("her shares × N is a fixed target", () => {
+  it("1,000 at 0.1 is 100 whatever I hold; flat is 0", () => {
+    expect(legShouldHold("SQQQ+", 1000, 161, undefined, false, 0.1).target).toBe(100);
+    expect(legShouldHold("SQQQ+", 1040, 0, undefined, false, 0.1).target).toBe(104);
+    expect(legShouldHold("SQQQ+", 0, 50, undefined, false, 0.1).target).toBe(0);
+  });
+});

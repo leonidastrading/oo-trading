@@ -55,6 +55,7 @@ import {
   dollarCurve,
   countEntry,
   guardReductions,
+  multTarget,
   entryStart,
   type PtFill,
   type PricePoint,
@@ -640,7 +641,7 @@ async function reconcile(ctx: Ctx, positions: Positions, prices: Record<string, 
     if (touched.has(leg) || queued.has(leg) || (s.legRetryAt[leg] ?? 0) > Date.now()) continue;
     const her = legHer(leg);
     const held = s.legs[leg] ?? 0;
-    const want = legShouldHold(leg, positions[her] ?? 0, held, s.legEntry[leg], proportional);
+    const want = legShouldHold(leg, positions[her] ?? 0, held, s.legEntry[leg], proportional, ctx.sizing.mode === "multiplier" ? ctx.sizing.multiplier : undefined);
     if (want.bootstrap) s.legEntry[leg] = want.bootstrap;
     if (want.target === null || want.target === held) continue;
     const { symbol, short } = legTarget(leg, s.direction, u);
@@ -681,7 +682,7 @@ async function inStep(): Promise<boolean> {
   return legKeys(u).every((leg) => {
     if ((s.legRetryAt?.[leg] ?? 0) > Date.now()) return true;
     const held = s.legs[leg] ?? 0;
-    const w = legShouldHold(leg, positions[legHer(leg)] ?? 0, held, s.legEntry?.[leg], proportional);
+    const w = legShouldHold(leg, positions[legHer(leg)] ?? 0, held, s.legEntry?.[leg], proportional, sizing.mode === "multiplier" ? sizing.multiplier : undefined);
     if (w.target === null || w.target === held) return true;
     return noBuys && (w.target === "open" || w.target > held);
   });
@@ -810,7 +811,18 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       const proportional = sizing.mode === "shares" || sizing.mode === "fixed_dollars";
       s.legEntry ??= {};
       let intents: Intent[] = [];
+      const ratio = sizing.mode === "multiplier" ? sizing.multiplier : undefined;
       for (const i of d.intents) {
+        // "Her shares × N": trade to the target, never add per fill.
+        if (ratio !== undefined) {
+          const held = s.legs[i.leg] ?? 0;
+          const target = multTarget(i.is ?? 0, ratio);
+          const delta = target - held;
+          if (delta > 0) intents.push({ ...i, open: true, side: i.short ? "SELL_SHORT" : "BUY", shares: null, fixedShares: delta, adds: 1, why: `${i.why} → you ${target}` });
+          else if (delta < 0) intents.push({ ...i, open: false, side: i.short ? "BUY_TO_COVER" : "SELL", shares: -delta, why: `${i.why} → you ${target}` });
+          else log.add(`${i.why}: your ${i.symbol} stays at ${held} (her × ${ratio})`);
+          continue;
+        }
         if (!proportional) {
           if (i.open || (i.shares ?? 0) > 0) intents.push(i);
           continue;
@@ -848,7 +860,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       }
       const ctx: Ctx = { c, sizing, s, log, mode };
       // Multiplier / match: one add per order of hers; later pieces of an order already followed add nothing.
-      for (const i of intents.filter((x) => x.open && !proportional)) {
+      for (const i of intents.filter((x) => x.open && !proportional && !x.fixedShares)) {
         const a = addsFor(newFills, i.herSymbol, i.leg.endsWith("+"), s.herOrders ?? {}, ctx.sizing.multiplier, herOpen);
         s.herOrders = a.tracks;
         i.adds = a.adds;

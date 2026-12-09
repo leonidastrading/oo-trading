@@ -242,15 +242,21 @@ export function proportionalStep(was: number, is: number, held: number, entry: L
  * "open" when she holds that side and the mirror has nothing yet. null = no opinion (other sizing modes).
  * A leg holding shares without a recorded entry takes its current size as the entry (`bootstrap`).
  */
+/** My shares for her side at "her shares × ratio" (rounded down to whole shares). */
+export const multTarget = (herSide: number, ratio: number) => (herSide > 0 ? Math.floor(herSide * ratio + 1e-9) : 0);
+
 export function legShouldHold(
   leg: LegKey,
   herPos: number,
   held: number,
   entry: LegEntry | undefined,
   proportional: boolean,
+  ratio?: number,
 ): { herSide: number; target: number | "open" | null; bootstrap?: LegEntry } {
   const herSide = leg.endsWith("+") ? Math.max(herPos, 0) : Math.max(-herPos, 0);
   if (herSide === 0) return { herSide, target: 0 };
+  // "Her shares × N": a fixed target, so extra shares from any earlier slip get trimmed and nothing piles up.
+  if (ratio !== undefined && ratio > 0) return { herSide, target: multTarget(herSide, ratio) };
   if (!proportional) return { herSide, target: null };
   if (entry && held > 0) return { herSide, target: Math.max(Math.round((herSide * entry.mine) / entry.herLot), 0) };
   if (held > 0) return { herSide, target: held, bootstrap: { order: null, herLot: herSide, mine: held } };
