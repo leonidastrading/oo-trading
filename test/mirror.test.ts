@@ -21,6 +21,7 @@ import {
   marketSession,
   mirrorOrder,
   parseAlpacaPositions,
+  projectPositions,
   pnlSince,
   addsFor,
   fillDiff,
@@ -500,5 +501,22 @@ describe("dayTrades (her round trips today)", () => {
   it("a position held at the open isn't counted until she's flat; an open one is flagged", () => {
     expect(dayTrades([f(1, -100, 10), f(2, 50, 10)], 100)).toEqual({ trades: 0, wins: 0, open: true });
     expect(dayTrades([], 100)).toEqual({ trades: 0, wins: 0, open: false });
+  });
+});
+
+describe("projectPositions", () => {
+  const o = (side: string, qty: number, filled: number, symbol = "TQQQ") => ({ id: "x", symbol, side, qty, filled });
+  it("counts an order in full from its first fill", () => {
+    // She holds 30 of a 1,040-share buy: the mirror follows 1,040 at once.
+    expect(projectPositions({ TQQQ: 30, SQQQ: 0 }, [o("buy", 1040, 30)], ["TQQQ", "SQQQ"]).positions).toEqual({ TQQQ: 1040, SQQQ: 0 });
+  });
+  it("a closing order flattens her on its first piece", () => {
+    expect(projectPositions({ TQQQ: 1000 }, [o("sell", 1040, 40)], ["TQQQ"]).positions).toEqual({ TQQQ: 0 });
+    expect(projectPositions({ SQQQ: -500 }, [o("buy", 520, 20, "SQQQ")], ["SQQQ"]).positions).toEqual({ SQQQ: 0 });
+  });
+  it("ignores resting orders, done orders and other tickers", () => {
+    const r = projectPositions({ TQQQ: 100 }, [o("sell", 100, 0), o("buy", 50, 50), o("buy", 10, 5, "AAPL")], ["TQQQ"]);
+    expect(r.positions).toEqual({ TQQQ: 100 });
+    expect(r.filling).toEqual([]);
   });
 });

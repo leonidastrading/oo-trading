@@ -2,7 +2,7 @@
 import "server-only";
 import { kv } from "../kv";
 import type { MirrorConfig } from "./config";
-import { parseAlpacaPositions, type Positions } from "./logic";
+import { parseAlpacaPositions, projectPositions, type HerOpenOrder, type Positions } from "./logic";
 
 export interface AlpacaFill {
   id: string;
@@ -46,6 +46,25 @@ export async function herPositions(c: MirrorConfig, symbols: string[]): Promise<
     detail[sym] = { qty, avg, price: p, pl: Number.isFinite(pl) ? pl : Math.round((p - avg) * qty * 100) / 100 };
   }
   return { positions: parseAlpacaPositions(rows, symbols), prices, detail };
+}
+
+/** Her open orders (new, partly filled, …) in these symbols. */
+export async function herOpenOrders(c: MirrorConfig, symbols: string[]): Promise<HerOpenOrder[]> {
+  const rows = await alpacaGet<{ id?: string; symbol?: string; side?: string; qty?: string; filled_qty?: string }[]>(c, "/v2/orders?status=open&limit=500");
+  return rows
+    .map((r) => ({ id: String(r.id ?? ""), symbol: String(r.symbol ?? "").toUpperCase(), side: String(r.side ?? ""), qty: Number(r.qty) || 0, filled: Number(r.filled_qty) || 0 }))
+    .filter((o) => symbols.includes(o.symbol));
+}
+
+/**
+ * Her positions as the mirror follows them: each order that has started filling counts in full (see
+ * projectPositions), so her one order is one trade of mine, and a closing order closes me on its first piece.
+ * `actual` is what she holds right now; `filling` names the orders counted ahead.
+ */
+export async function herTarget(c: MirrorConfig, symbols: string[]): Promise<{ positions: Positions; actual: Positions; prices: Record<string, number>; filling: string[] }> {
+  const [pos, orders] = await Promise.all([herPositions(c, symbols), herOpenOrders(c, symbols)]);
+  const p = projectPositions(pos.positions, orders, symbols);
+  return { positions: p.positions, actual: pos.positions, prices: pos.prices, filling: p.filling };
 }
 
 /**
@@ -118,6 +137,7 @@ async function mockAlpaca(path: string): Promise<unknown> {
     const all = ((await kv().get<AlpacaFill[]>("mirror:mock:fills")) ?? []) as AlpacaFill[];
     return all.filter((f) => !after || f.transaction_time > after);
   }
+  if (path.startsWith("/v2/orders")) return ((await kv().get<unknown[]>("mirror:mock:orders")) ?? []) as unknown[];
   if (path === "/v2/account") return { equity: "100650", last_equity: "100400" };
   return [];
 }

@@ -424,6 +424,34 @@ export function mirrorOrder(side: Instruction, symbol: string, shares: number, s
 }
 
 /** Her Alpaca positions → signed share counts for the authorized symbols (qty is a string, negative for shorts). */
+/** One of her open orders on Alpaca: signed size (+ buy, − sell) and how much of it has filled. */
+export interface HerOpenOrder {
+  id: string;
+  symbol: string;
+  side: string;
+  qty: number;
+  filled: number;
+}
+
+/**
+ * Her positions counting each order that has started filling as if it had filled completely: a 1,040-share order
+ * that fills in five pieces moves her position once, by 1,040, on its first piece. An order that hasn't filled
+ * anything yet (a resting limit) doesn't count. If she cancels the rest, the next check sees the smaller position.
+ */
+export function projectPositions(positions: Positions, orders: HerOpenOrder[], symbols: string[]): { positions: Positions; filling: string[] } {
+  const out: Positions = { ...positions };
+  const filling: string[] = [];
+  for (const o of orders) {
+    const sym = o.symbol.toUpperCase();
+    const left = o.qty - o.filled;
+    if (!symbols.includes(sym) || !(o.filled > 0) || !(left > 0)) continue;
+    const sign = o.side.toLowerCase() === "buy" ? 1 : -1;
+    out[sym] = (out[sym] ?? 0) + sign * left;
+    filling.push(`${o.side.toUpperCase()} ${sym} ${o.filled} of ${o.qty}`);
+  }
+  return { positions: out, filling };
+}
+
 export function parseAlpacaPositions(rows: { symbol?: string; qty?: string | number; side?: string }[], symbols: string[]): Positions {
   const out: Positions = {};
   for (const r of rows) {

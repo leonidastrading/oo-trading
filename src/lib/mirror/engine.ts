@@ -11,7 +11,7 @@ import { schwabGet } from "../schwab/client";
 import { cached } from "../cache";
 import { normalizeTransactions, type Fill, type SchwabTransaction } from "../realized";
 import { etParts } from "../time";
-import { herAccount, herFills, herHistory, herPositions, type HerDetail } from "./alpaca";
+import { herAccount, herFills, herHistory, herPositions, herTarget, type HerDetail } from "./alpaca";
 import { MirrorConfigError, mirrorConfig, MIRROR_MODES, type MirrorConfig, type MirrorMode } from "./config";
 import {
   DEFAULT_EXT_LIMIT_PCT,
@@ -648,7 +648,7 @@ async function inStep(): Promise<boolean> {
   const c = mirrorConfig();
   if (!c.enabled) return true;
   const u = universeOf(s);
-  const { positions } = await herPositions(c, u.symbols);
+  const { positions } = await herTarget(c, u.symbols);
   if (u.symbols.some((sym) => (positions[sym] ?? 0) !== (s.her?.[sym] ?? 0))) return false;
   const sizing = sizingOf(s, c);
   const proportional = sizing.mode === "shares" || sizing.mode === "fixed_dollars";
@@ -718,7 +718,8 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
 
       const u = universeOf(s);
       // Both reads at once: every millisecond here is time behind her fill.
-      const [{ positions, prices }, fills] = await Promise.all([herPositions(c, u.symbols), herFills(c, s.cursor, u.symbols)]);
+      // Her orders count in full from their first fill (herTarget): one trade of mine per order of hers.
+      const [{ positions, prices, filling }, fills] = await Promise.all([herTarget(c, u.symbols), herFills(c, s.cursor, u.symbols)]);
       const seen = new Set(s.seenFills);
       const newFills: HerFill[] = [];
       for (const f of fills) {
@@ -733,6 +734,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
         if (!s.cursor || f.transaction_time > s.cursor) s.cursor = f.transaction_time;
       }
       s.seenFills = [...seen].slice(-300);
+      if (filling.length && newFills.length) log.add(`Her order still filling (${filling.join(", ")}): following the whole order now`);
 
       const d = diffPositions(s.her, positions, s.legs, s.direction, u);
       if (d.baselined.length) log.add(`Baseline recorded (no trade): ${d.baselined.map((x) => `${x} ${positions[x] ?? 0}`).join(", ")}`);
@@ -1432,9 +1434,15 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
   return { kind, mine, her, points };
 }
 
-/** Local testing only (MIRROR_ALPACA_MOCK=1): set the fake Alpaca positions, e.g. "TQQQ:100,SQQQ:-20". */
-export async function setMockPositions(v: string, order?: string): Promise<{ ok: boolean; error?: string }> {
+/** Local testing only (MIRROR_ALPACA_MOCK=1): set the fake Alpaca positions, e.g. "TQQQ:100,SQQQ:-20" (and open orders). */
+export async function setMockPositions(v: string, order?: string, openOrders?: string): Promise<{ ok: boolean; error?: string }> {
   if (process.env.MIRROR_ALPACA_MOCK !== "1") return { ok: false, error: "Not in mock mode" };
+  // Her open orders, e.g. "TQQQ:buy:1040:30" (symbol:side:qty:filled), for the order-in-full test.
+  if (openOrders !== undefined)
+    await store().set("mirror:mock:orders", openOrders.split(",").filter(Boolean).map((x, i) => {
+      const [symbol, side, qty, filled] = x.split(":");
+      return { id: `oo${i}`, symbol, side, qty, filled_qty: filled };
+    }));
   // Also record the change as her fills (price a little off the mock quote), like Alpaca would.
   const parse = (x: string | null) => Object.fromEntries(String(x ?? "").split(",").filter(Boolean).map((p) => [p.split(":")[0], Number(p.split(":")[1])]));
   const before = parse(await store().get<string>("mirror:mock:positions"));
