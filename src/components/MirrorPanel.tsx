@@ -45,7 +45,7 @@ export function MirrorPanel() {
   useEffect(() => {
     if (collapsed) return;
     void load();
-    const t = setInterval(() => void load(), 15_000);
+    const t = setInterval(() => void load(), 5_000);
     return () => clearInterval(t);
   }, [collapsed, load]);
   const run = async (body: Record<string, unknown>, done: string) => {

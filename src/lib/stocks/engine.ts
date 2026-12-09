@@ -173,7 +173,7 @@ export interface HeldStock {
 }
 
 /** Stock/ETF positions in the trading account (Schwab), cached briefly. */
-export async function heldStocks(acct: TradingAccount, force = false): Promise<HeldStock[]> {
+export async function heldStocks(acct: TradingAccount, force = false, maxAgeMs = 60_000): Promise<HeldStock[]> {
   const load = async () => {
     const raw = await schwabGet<{ securitiesAccount?: { positions?: SchwabPosition[] } }>(`/trader/v1/accounts/${acct.hash}`, { fields: "positions" });
     return (raw.securitiesAccount?.positions ?? [])
@@ -186,7 +186,7 @@ export async function heldStocks(acct: TradingAccount, force = false): Promise<H
       .map(({ p, prevQty }) => ({ symbol: p.symbol, description: p.description, assetType: p.assetType, qty: p.qty, avgPrice: Math.round(p.avgPrice * 100) / 100, marketValue: p.marketValue, prevQty }));
   };
   if (force) return load();
-  return (await cached("stocks:held", 60_000, load)).data ?? [];
+  return (await cached("stocks:held", maxAgeMs, load)).data ?? [];
 }
 
 /** Held stocks the tab isn't managing (e.g. bought in the Schwab app while the API was down). */
