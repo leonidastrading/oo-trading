@@ -58,6 +58,9 @@ import {
   guardReductions,
   multTarget,
   entryStart,
+  fillDays,
+  fillDayKey,
+  type FillDay,
   type PtFill,
   type PricePoint,
   type LegEntry,
@@ -72,7 +75,13 @@ const K = {
   trades: "mirror:trades",
   curve: (date: string) => `mirror:curve:${date}`,
   daily: (kind: PnlKind) => `mirror:daily:${kind}`,
+  // Per-day fill summaries, kept after the trade ledger (last TRADES_MAX trades) drops a day's trades.
+  fillDays: "mirror:filldays",
 };
+
+/** "Live …1234" / "Paper …5678" / "Paper" (env keys, account number not checked). */
+const herAccountLabel = (c: MirrorConfig) => `${c.alpacaLive ? "Live" : "Paper"}${c.alpacaAccount ? ` …${c.alpacaAccount}` : ""}`;
+const etDate = (at: number) => etParts(at).date;
 type PnlKind = "dry" | "live";
 const TRADES_MAX = 1000;
 const LOG_MAX = 200;
@@ -499,7 +508,7 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
   }
   await countOrder();
   const price = session === "regular" ? (isBuyish(intent.side) ? ask : bid) : Number(order.price);
-  await recordTrade({ at: Date.now(), side: isBuyish(intent.side) ? "BUY" : "SELL", instruction: intent.side, symbol: intent.symbol, shares, price, dry: mode === "dry_run", leg: intent.leg, why: intent.why, orderId, herSymbol: intent.herSymbol, herShares: intent.herShares, herPrice, herFillAt, herNow });
+  await recordTrade({ at: Date.now(), side: isBuyish(intent.side) ? "BUY" : "SELL", instruction: intent.side, symbol: intent.symbol, shares, price, dry: mode === "dry_run", leg: intent.leg, why: intent.why, orderId, herSymbol: intent.herSymbol, herShares: intent.herShares, herPrice, herFillAt, herNow, herAccount: herAccountLabel(ctx.c) });
   if (/[+-]$/.test(intent.leg)) {
     s.legs[intent.leg] = Math.max(0, (s.legs[intent.leg] ?? 0) + (intent.open ? shares : -shares));
     if (intent.open && intent.entry) {
@@ -1588,7 +1597,28 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
   } catch (e) {
     points.error = (e as Error).message;
   }
+  // Keep today's summary with the exact pairing above, so the history table shows it after the ledger moves on.
+  if (her.fills.length) {
+    await Promise.all(fillDays(mine.trades, etDate).map((d) => store().hset(K.fillDays, fillDayKey(d), JSON.stringify(d)))).catch(() => undefined);
+  }
   return { kind, mine, her, points };
+}
+
+/**
+ * Every day's fills, hers vs mine, newest first: one row per day, account copied from and live / dry run.
+ * Days still in the trade ledger are computed from it; a summary saved by the P/L view (exact pairing with
+ * her fills) wins unless the ledger has more trades that day, and keeps days the ledger has already dropped.
+ */
+export async function mirrorFillHistory(): Promise<FillDay[]> {
+  const computed = fillDays((await loadTrades()).map((t) => ({ ...t, diff: fillDiff(t) })), etDate);
+  const saved = (await store().hgetall<FillDay | string>(K.fillDays).catch(() => null)) ?? {};
+  const rows = new Map(computed.map((d) => [fillDayKey(d), d]));
+  for (const [k, v] of Object.entries(saved)) {
+    const d = typeof v === "string" ? (JSON.parse(v) as FillDay) : v;
+    // The saved one has the exact pairing, unless trades came after it was saved (then the ledger is newer).
+    if (d?.date && d.trades >= (rows.get(k)?.trades ?? 0)) rows.set(k, d);
+  }
+  return [...rows.values()].sort((a, b) => (a.date === b.date ? a.account.localeCompare(b.account) : b.date.localeCompare(a.date)));
 }
 
 /** Local testing only (MIRROR_ALPACA_MOCK=1): set the fake Alpaca positions, e.g. "TQQQ:100,SQQQ:-20" (and open orders). */

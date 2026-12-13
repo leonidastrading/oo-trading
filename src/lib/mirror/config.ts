@@ -17,6 +17,8 @@ export interface MirrorConfig {
   /** Where her keys came from, and whether they are for her live account. */
   alpacaSource: "dashboard" | "env";
   alpacaLive: boolean;
+  /** Her account number's last 4 (dashboard keys only: checked when saved). */
+  alpacaAccount: string | null;
   sizing: SizingConfig;
 }
 
@@ -58,6 +60,7 @@ export async function mirrorConfig(): Promise<MirrorConfig> {
     alpacaSecret: saved ? saved.secret : process.env.ALPACA_SECRET_KEY!,
     alpacaSource: saved ? "dashboard" : "env",
     alpacaLive: base === ALPACA_LIVE,
+    alpacaAccount: saved?.account || null,
     sizing: {
       mode: sizingRaw as SizingMode,
       shares: num("MIRROR_SHARES", 1, { int: true, min: 1 }),

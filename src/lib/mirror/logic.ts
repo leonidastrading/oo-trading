@@ -644,6 +644,68 @@ export interface MirrorTrade {
   herPrice?: number | null;
   herFillAt?: number | null;
   herNow?: number | null;
+  /** Her Alpaca account it was copied from, e.g. "Live …1234" (older trades: missing = her paper account). */
+  herAccount?: string;
+}
+
+/** Older trades were all copied from her paper account, read with the env-var keys. */
+export const OLD_HER_ACCOUNT = "Paper";
+
+/** One day of my fills against hers, per account copied from and live / dry run. */
+export interface FillDay {
+  date: string;
+  account: string;
+  dry: boolean;
+  trades: number;
+  shares: number;
+  /** Trades with her fill price known (the rest are corrections, or her fill wasn't found). */
+  matched: number;
+  matchedShares: number;
+  /** My price vs hers × shares, + = it cost me. */
+  slippage: number;
+  /** slippage ÷ matched shares, in cents. */
+  centsPerShare: number | null;
+  worst: number | null;
+  avgDelaySec: number | null;
+  maxDelaySec: number | null;
+  /** Some trades' cost estimated (opposite ETF). */
+  estimated: boolean;
+}
+
+export const fillDayKey = (d: Pick<FillDay, "date" | "account" | "dry">) => `${d.date}|${d.account}|${d.dry ? "dry" : "live"}`;
+
+/** Group trades (each with its FillDiff) into FillDay rows. `dateOf` gives a trade's ET date. */
+export function fillDays(trades: (MirrorTrade & { diff: FillDiff })[], dateOf: (at: number) => string): FillDay[] {
+  const m = new Map<string, FillDay & { delays: number[] }>();
+  for (const t of trades) {
+    if (!(t.shares > 0)) continue;
+    const base = { date: dateOf(t.at), account: t.herAccount ?? OLD_HER_ACCOUNT, dry: t.dry };
+    const k = fillDayKey(base);
+    let d = m.get(k);
+    if (!d) {
+      d = { ...base, trades: 0, shares: 0, matched: 0, matchedShares: 0, slippage: 0, centsPerShare: null, worst: null, avgDelaySec: null, maxDelaySec: null, estimated: false, delays: [] };
+      m.set(k, d);
+    }
+    d.trades++;
+    d.shares += t.shares;
+    if (t.diff.lagCost !== null) {
+      d.matched++;
+      d.matchedShares += t.shares;
+      d.slippage += t.diff.lagCost;
+      d.worst = d.worst === null ? t.diff.lagCost : Math.max(d.worst, t.diff.lagCost);
+      if (t.diff.estimated) d.estimated = true;
+      if (t.diff.delaySec !== null) d.delays.push(t.diff.delaySec);
+    }
+  }
+  return [...m.values()]
+    .map(({ delays, ...d }) => ({
+      ...d,
+      slippage: Math.round(d.slippage * 100) / 100,
+      centsPerShare: d.matchedShares ? Math.round((d.slippage / d.matchedShares) * 10000) / 100 : null,
+      avgDelaySec: delays.length ? Math.round((delays.reduce((a, b) => a + b, 0) / delays.length) * 10) / 10 : null,
+      maxDelaySec: delays.length ? Math.max(...delays) : null,
+    }))
+    .sort((a, b) => (a.date === b.date ? a.account.localeCompare(b.account) : b.date.localeCompare(a.date)));
 }
 
 export interface FillDiff {

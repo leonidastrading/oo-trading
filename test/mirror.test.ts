@@ -29,6 +29,8 @@ import {
   pnlSince,
   addsFor,
   fillDiff,
+  fillDays,
+  type FillDiff,
   herSymbolsPnl,
   sellShares,
   sizeBuy,
@@ -595,5 +597,35 @@ describe("her shares × N is a fixed target", () => {
     expect(legShouldHold("SQQQ+", 1000, 161, undefined, false, 0.1).target).toBe(100);
     expect(legShouldHold("SQQQ+", 1040, 0, undefined, false, 0.1).target).toBe(104);
     expect(legShouldHold("SQQQ+", 0, 50, undefined, false, 0.1).target).toBe(0);
+  });
+});
+
+describe("fillDays", () => {
+  const base = { side: "BUY" as const, symbol: "TQQQ", dry: false, leg: "TQQQ+" as never, why: "x", herSymbol: "TQQQ" };
+  const dateOf = (at: number) => (at < 1000 ? "2026-12-10" : "2026-12-11");
+  const t = (o: Partial<MirrorTrade>): MirrorTrade & { diff: FillDiff } => {
+    const tr = { ...base, at: 0, shares: 10, price: 50, ...o } as MirrorTrade;
+    return { ...tr, diff: fillDiff(tr) };
+  };
+  it("groups by day, account and mode, sums slippage and delays", () => {
+    const rows = fillDays(
+      [
+        t({ at: 100, herPrice: 49.9, herFillAt: 1 }), // +$1.00, 0.1 s
+        t({ at: 500, side: "SELL", price: 50, herPrice: 50.05, herFillAt: 200 }), // +$0.50, 0.3 s
+        t({ at: 600, herPrice: null }), // correction: not matched
+        t({ at: 700, shares: 0, herPrice: 49 }), // nothing filled: skipped
+        t({ at: 2000, herPrice: 50.02, herFillAt: 1000, herAccount: "Live …1234" }), // −$0.20
+        t({ at: 2100, dry: true, herPrice: 49.99, herFillAt: 2000, herAccount: "Live …1234" }),
+      ],
+      dateOf,
+    );
+    expect(rows.map((r) => [r.date, r.account, r.dry])).toEqual([
+      ["2026-12-11", "Live …1234", false],
+      ["2026-12-11", "Live …1234", true],
+      ["2026-12-10", "Paper", false],
+    ]);
+    const old = rows[2];
+    expect(old).toMatchObject({ trades: 3, shares: 30, matched: 2, matchedShares: 20, slippage: 1.5, centsPerShare: 7.5, worst: 1, avgDelaySec: 0.2, maxDelaySec: 0.3 });
+    expect(rows[0]).toMatchObject({ trades: 1, slippage: -0.2, centsPerShare: -2 });
   });
 });
