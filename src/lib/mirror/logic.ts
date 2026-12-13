@@ -699,6 +699,67 @@ export interface MirrorTrade {
   herNow?: number | null;
   /** Her Alpaca account it was copied from, e.g. "Live …1234" (older trades: missing = her paper account). */
   herAccount?: string;
+  /** Clock times (ms) at each step from her fill to my order, to see where the time goes. */
+  hops?: Hops;
+}
+
+/** Times (ms since epoch) along the way from her fill to my fill. Railway and Vercel clocks can differ by a few ms. */
+export interface Hops {
+  /** What started the check: the listener (stream), its 5-second check, or the minute cron. */
+  source?: "stream" | "check" | "cron";
+  /** The listener got Alpaca's fill message (Railway clock). */
+  heard?: number | null;
+  /** The listener sent its call to Vercel (Railway clock); later than heard when it waited or retried. */
+  sent?: number | null;
+  /** Which call of the listener this was (0 = first; later ones retried because her position hadn't caught up). */
+  tries?: number | null;
+  /** Vercel got the call. */
+  arrived?: number;
+  /** The check started (after waiting for any check already running). */
+  locked?: number;
+  /** Her positions and fills read from Alpaca. */
+  herRead?: number;
+  /** My Schwab account, quotes and position read, just before the order. */
+  schwabRead?: number;
+  /** Schwab accepted the order. */
+  accepted?: number;
+  /** Schwab filled it (live trades, from Schwab's order record). */
+  filled?: number | null;
+}
+
+export const HOP_STEPS = [
+  { key: "toListener", short: "to listener", label: "Alpaca → listener", tip: "her fill time to the listener getting Alpaca's message" },
+  { key: "listenerWait", short: "listener wait", label: "Listener wait", tip: "the listener waiting (a check already running, or retrying because her position hadn't updated yet)" },
+  { key: "toVercel", short: "to Vercel", label: "Listener → Vercel", tip: "network call from Railway to Vercel, incl. a cold start" },
+  { key: "cron", short: "wait for check", label: "Wait for check", tip: "no listener trigger: her fill to the minute check (or 5-second check) picking it up" },
+  { key: "lock", short: "lock", label: "Wait for lock", tip: "another check was still running" },
+  { key: "herRead", short: "read A-book", label: "Read A-book", tip: "reading her positions, orders and fills from Alpaca" },
+  { key: "schwabRead", short: "Schwab checks", label: "Schwab checks", tip: "my account, quote and position at Schwab, just before the order" },
+  { key: "order", short: "order", label: "Order → Schwab", tip: "sending the order until Schwab accepts it" },
+  { key: "fill", short: "fill", label: "Schwab fill", tip: "Schwab accepting the order to it filling" },
+] as const;
+export type HopKey = (typeof HOP_STEPS)[number]["key"];
+
+/** Milliseconds per step for one trade (steps it can't measure are left out). */
+export function hopSegments(t: Pick<MirrorTrade, "herFillAt" | "hops">): Partial<Record<HopKey, number>> {
+  const h = t.hops;
+  if (!h) return {};
+  const out: Partial<Record<HopKey, number>> = {};
+  const d = (a: number | null | undefined, b: number | null | undefined) => (a && b ? Math.round(b - a) : undefined);
+  const set = (k: HopKey, v: number | undefined) => {
+    if (v !== undefined) out[k] = v;
+  };
+  if (h.source === "stream" && h.heard) {
+    set("toListener", d(t.herFillAt, h.heard));
+    set("listenerWait", d(h.heard, h.sent));
+    set("toVercel", d(h.sent, h.arrived));
+  } else set("cron", d(t.herFillAt, h.arrived));
+  set("lock", d(h.arrived, h.locked));
+  set("herRead", d(h.locked, h.herRead));
+  set("schwabRead", d(h.herRead, h.schwabRead));
+  set("order", d(h.schwabRead, h.accepted));
+  set("fill", d(h.accepted, h.filled));
+  return out;
 }
 
 /** Older trades were all copied from her paper account, read with the env-var keys. */
@@ -725,6 +786,9 @@ export interface FillDay {
   maxDelaySec: number | null;
   /** Catch-up trades (the minute check fixing a position): not an answer to a fill of hers, so not timed. */
   catchUps?: number;
+  /** Median ms per step (trades with timing recorded), and how many trades that covers. */
+  hops?: Partial<Record<HopKey, number>>;
+  hopTrades?: number;
   /** 2 = catch-ups not timed (older saved rows timed them against an old fill of hers). */
   v?: number;
   /** Some trades' cost estimated (opposite ETF). */
@@ -773,14 +837,14 @@ function median(xs: number[]): number | null {
 
 /** Group trades (each with its FillDiff) into FillDay rows. `dateOf` gives a trade's ET date. */
 export function fillDays(trades: (MirrorTrade & { diff: FillDiff })[], dateOf: (at: number) => string): FillDay[] {
-  const m = new Map<string, FillDay & { delays: number[] }>();
+  const m = new Map<string, FillDay & { delays: number[]; steps: Partial<Record<HopKey, number[]>> }>();
   for (const t of trades) {
     if (!(t.shares > 0)) continue;
     const base = { date: dateOf(t.at), account: t.herAccount ?? OLD_HER_ACCOUNT, dry: t.dry };
     const k = fillDayKey(base);
     let d = m.get(k);
     if (!d) {
-      d = { ...base, trades: 0, shares: 0, matched: 0, matchedShares: 0, slippage: 0, centsPerShare: null, worst: null, avgDelaySec: null, medianDelaySec: null, maxDelaySec: null, catchUps: 0, estimated: false, v: 2, delays: [] };
+      d = { ...base, trades: 0, shares: 0, matched: 0, matchedShares: 0, slippage: 0, centsPerShare: null, worst: null, avgDelaySec: null, medianDelaySec: null, maxDelaySec: null, catchUps: 0, estimated: false, v: 2, delays: [], steps: {}, hopTrades: 0 };
       m.set(k, d);
     }
     d.trades++;
@@ -794,10 +858,15 @@ export function fillDays(trades: (MirrorTrade & { diff: FillDiff })[], dateOf: (
       if (t.diff.delaySec !== null && !isCatchUp(t)) d.delays.push(t.diff.delaySec);
     }
     if (isCatchUp(t)) d.catchUps = (d.catchUps ?? 0) + 1;
+    else if (t.hops) {
+      d.hopTrades = (d.hopTrades ?? 0) + 1;
+      for (const [k, v] of Object.entries(hopSegments(t))) (d.steps[k as HopKey] ??= []).push(v);
+    }
   }
   return [...m.values()]
-    .map(({ delays, ...d }) => ({
+    .map(({ delays, steps, ...d }) => ({
       ...d,
+      hops: Object.fromEntries(Object.entries(steps).map(([k, v]) => [k, Math.round((median(v) ?? 0))])) as Partial<Record<HopKey, number>>,
       slippage: Math.round(d.slippage * 100) / 100,
       centsPerShare: d.matchedShares ? Math.round((d.slippage / d.matchedShares) * 10000) / 100 : null,
       avgDelaySec: delays.length ? Math.round((delays.reduce((a, b) => a + b, 0) / delays.length) * 10) / 10 : null,

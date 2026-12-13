@@ -3,9 +3,12 @@
 import { useEffect, useState } from "react";
 import { CartesianGrid, ComposedChart, Legend, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { MirrorPnl, PnlPoint } from "@/lib/mirror/engine";
+import { HOP_STEPS, hopSegments } from "@/lib/mirror/logic";
 import { money, plClass } from "./format";
 
 const timeET = (ms: number) => new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }).format(new Date(ms));
+/** 850 -> "850 ms", 2300 -> "2.3 s". */
+const ms = (v: number) => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${v} ms`);
 const pts = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(2)}`;
 const compact = (v: number) => (Math.abs(v) >= 1000 ? `${v < 0 ? "−" : ""}$${(Math.abs(v) / 1000).toFixed(1)}k` : money(v));
 /** The curve's value at time t (the last point at or before it). */
@@ -154,6 +157,7 @@ export function MirrorPnlCard() {
                 <th className="py-1 pr-2 font-normal">A-book fill</th>
                 <th className="py-1 pr-2 font-normal">My order</th>
                 <th className="py-1 pr-2 text-right font-normal">Delay</th>
+                <th className="py-1 pr-2 font-normal" title="where the delay went, step by step (ms)">Where the time went</th>
                 <th className="py-1 pr-2 text-right font-normal">A-book ETF moved</th>
                 <th className="py-1 pr-2 text-right font-normal">Mine − A-book&apos;s</th>
                 <th className="py-1 text-right font-normal">Slippage</th>
@@ -175,6 +179,19 @@ export function MirrorPnlCard() {
                     <span className="text-muted">{timeET(t.at)}</span> <span className={t.side === "BUY" ? "text-gain" : "text-loss"}>{(t.instruction ?? t.side).replace(/_/g, " ")} {t.shares} {t.symbol} @ {t.price}</span>
                   </td>
                   <td className="py-1 pr-2 text-right">{t.diff.delaySec === null ? "—" : `${t.diff.delaySec}s`}</td>
+                  <td className="py-1 pr-2 text-muted">
+                    {(() => {
+                      const seg = hopSegments(t);
+                      const parts = HOP_STEPS.filter((h) => seg[h.key] !== undefined);
+                      if (!parts.length) return "—";
+                      return parts.map((h, j) => (
+                        <span key={h.key} title={h.tip} className="whitespace-nowrap">
+                          {j ? " · " : ""}
+                          {h.short} <span className="text-ink-2">{ms(seg[h.key]!)}</span>
+                        </span>
+                      ));
+                    })()}
+                  </td>
                   <td className="py-1 pr-2 text-right">{t.diff.herMovePct === null ? "—" : `${t.diff.herMovePct > 0 ? "+" : ""}${t.diff.herMovePct}%`}</td>
                   <td className="py-1 pr-2 text-right">{t.diff.perShare === null ? <span className="text-muted">other ETF</span> : `${t.diff.perShare > 0 ? "+" : ""}${t.diff.perShare.toFixed(4)}/sh`}</td>
                   <td className={`py-1 text-right ${t.diff.lagCost === null ? "text-muted" : t.diff.lagCost > 0 ? "text-loss" : "text-gain"}`}>

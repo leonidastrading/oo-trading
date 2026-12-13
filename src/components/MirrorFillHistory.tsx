@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import type { FillDay } from "@/lib/mirror/logic";
+import { HOP_STEPS, type FillDay } from "@/lib/mirror/logic";
 import { money } from "./format";
 
 const dayLabel = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
@@ -117,6 +117,51 @@ export function MirrorFillHistory() {
               </tbody>
             </table>
           </div>
+          {rows.some((d) => d.hopTrades) && (
+            <div className="overflow-x-auto">
+              <div className="mb-1 mt-2 text-xs font-semibold text-ink-2">Where the time goes (median per step)</div>
+              <table className="w-full text-xs">
+                <thead className="text-left text-muted">
+                  <tr>
+                    <th className="py-1 pr-2 font-normal">Day</th>
+                    <th className="py-1 pr-2 font-normal">Copied from</th>
+                    <th className="py-1 pr-2 text-right font-normal">Timed</th>
+                    {HOP_STEPS.map((h) => (
+                      <th key={h.key} className="py-1 pr-2 text-right font-normal" title={h.tip}>
+                        {h.label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows
+                    .filter((d) => d.hopTrades)
+                    .map((d) => {
+                      const worst = Math.max(...HOP_STEPS.map((h) => d.hops?.[h.key] ?? 0));
+                      return (
+                        <tr key={`${d.date}|${d.account}|${d.dry}`} className="border-t border-border/50">
+                          <td className="whitespace-nowrap py-1 pr-2">{dayLabel(d.date)}</td>
+                          <td className="whitespace-nowrap py-1 pr-2">{d.account}</td>
+                          <td className="py-1 pr-2 text-right">{d.hopTrades}</td>
+                          {HOP_STEPS.map((h) => {
+                            const v = d.hops?.[h.key];
+                            return (
+                              <td key={h.key} className={`py-1 pr-2 text-right ${v !== undefined && v === worst && v > 0 ? "font-semibold text-warn" : ""}`}>
+                                {v === undefined ? "—" : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${v} ms`}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                </tbody>
+              </table>
+              <div className="mt-1 text-xs text-muted">
+                Median milliseconds for each step, from the A-book fill to my Schwab fill; the slowest step is highlighted. Timing is
+                recorded from Dec 14 on. Railway, Vercel, Alpaca and Schwab clocks can differ by a few ms; Schwab&apos;s fill time is to the second.
+              </div>
+            </div>
+          )}
           <div className="text-xs text-muted">
             Each of my fills vs the fill of the A-book&apos;s that triggered it: my price − A-book&apos;s × my shares, added up per day. + = it cost me
             (I bought higher or sold lower than the A-book did), − = I got a better price. Delay = A-book fill to my order, for trades answering a fill of the A-book&apos;s; catch-ups (the minute check fixing a

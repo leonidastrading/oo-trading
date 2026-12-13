@@ -31,6 +31,7 @@ import {
   pastCutoff,
   outsideEntryWindow,
   type EntryWindow,
+  type Hops,
   fillDiff,
   herOrderFor,
   dayTrades,
@@ -452,6 +453,8 @@ interface Ctx {
   s: MirrorState;
   log: Logger;
   mode: MirrorMode;
+  /** Step times so far in this check (saved on each trade it places). */
+  hops?: Hops;
 }
 
 /**
@@ -497,6 +500,8 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
   let herNow: number | null = null;
   let shortable: boolean | null = null;
   let htb: boolean | null = null;
+  let schwabRead: number | undefined;
+  let accepted: number | undefined;
   try {
     acct = await tradingAccount();
     const quotes = await stockQuotes([intent.symbol, intent.herSymbol]);
@@ -508,6 +513,7 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     ask = q?.ask ?? q?.last ?? 0;
     held = await myHeld(acct, intent.symbol); // re-read my position right before the order
     s.schwabError = null;
+    schwabRead = Date.now();
   } catch (e) {
     const msg = (e as Error).message;
     s.schwabError = isAuthError(e) ? "Schwab login expired: reconnect on the Settings page" : msg;
@@ -558,6 +564,7 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     try {
       const r = await schwabOrder("POST", `/trader/v1/accounts/${acct.hash}/orders`, order);
       orderId = r.orderId ?? null;
+      accepted = Date.now();
       log.add(`Sent ${intent.side} ${shares} ${intent.symbol} ${how} · Schwab order ${r.orderId ?? "(no id)"} · account ••${acct.last4} · leg ${intent.leg}; ${intent.why}`, "trade");
     } catch (e) {
       const msg = (e as Error).message;
@@ -568,7 +575,7 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
   }
   await countOrder();
   const price = session === "regular" ? (isBuyish(intent.side) ? ask : bid) : Number(order.price);
-  await recordTrade({ at: Date.now(), side: isBuyish(intent.side) ? "BUY" : "SELL", instruction: intent.side, symbol: intent.symbol, shares, price, dry: mode === "dry_run", leg: intent.leg, why: intent.why, orderId, herSymbol: intent.herSymbol, herShares: intent.herShares, herPrice, herFillAt, herNow, herAccount: herAccountLabel(ctx.c) });
+  await recordTrade({ at: Date.now(), side: isBuyish(intent.side) ? "BUY" : "SELL", instruction: intent.side, symbol: intent.symbol, shares, price, dry: mode === "dry_run", leg: intent.leg, why: intent.why, orderId, herSymbol: intent.herSymbol, herShares: intent.herShares, herPrice, herFillAt, herNow, herAccount: herAccountLabel(ctx.c), hops: ctx.hops ? { ...ctx.hops, schwabRead, accepted } : undefined });
   if (/[+-]$/.test(intent.leg)) {
     s.legs[intent.leg] = Math.max(0, (s.legs[intent.leg] ?? 0) + (intent.open ? shares : -shares));
     if (intent.open && intent.entry) {
@@ -929,7 +936,7 @@ async function inStep(): Promise<boolean> {
 }
 
 /** One poll: read her account, diff it, act on the changes. Called by the cron every minute. */
-export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): Promise<{ ok: boolean; busy?: boolean; paused?: boolean; error?: string; intents?: number }> {
+export async function pollMirror(source: "cron" | "stream" | "check" = "cron", hopIn: Pick<Hops, "heard" | "sent" | "tries" | "arrived"> = {}): Promise<{ ok: boolean; busy?: boolean; paused?: boolean; error?: string; intents?: number }> {
   // The listener's frequent checks: only while orders can be placed, and a full poll only when something differs.
   if (source === "check") {
     if (marketSession(sessionNow()) === "closed") return { ok: true, intents: 0 };
@@ -941,6 +948,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
   }
   const r = await withMirrorLock(async () => {
     const t0 = Date.now();
+    const hops: Hops = { source, ...hopIn, arrived: hopIn.arrived ?? t0, locked: t0 };
     const log = new Logger();
     const s = await loadState();
     s.lastPollAt = Date.now();
@@ -987,6 +995,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       // Her orders count in full from their first fill (herTarget): one trade of mine per order of hers.
       // eslint-disable-next-line prefer-const
       let [{ positions, prices, filling, orders: herOpen }, fills] = await Promise.all([herTarget(c, u.symbols), herFills(c, s.cursor, u.symbols)]);
+      hops.herRead = Date.now();
       const seen = new Set(s.seenFills);
       const newFills: HerFill[] = [];
       for (const f of fills) {
@@ -1106,7 +1115,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
         for (const i of intents.filter((x) => x.open)) log.add(`Outside the entry window ${s.entryWindow!.from}–${s.entryWindow!.to} ET: not opening ${i.symbol} (${i.why})`, "warn");
         intents = intents.filter((x) => !x.open);
       }
-      const ctx: Ctx = { c, sizing, s, log, mode };
+      const ctx: Ctx = { c, sizing, s, log, mode, hops };
       // Multiplier / match: one add per order of hers; later pieces of an order already followed add nothing.
       for (const i of intents.filter((x) => x.open && !proportional && !x.fixedShares)) {
         const a = addsFor(newFills, i.herSymbol, i.leg.endsWith("+"), s.herOrders ?? {}, ctx.sizing.multiplier, herOpen);
@@ -1850,7 +1859,7 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
         if (!fs) return t;
         used.add(String(t.orderId));
         const q = fs.reduce((n, f) => n + Math.abs(f.qty), 0);
-        const fixed = { ...t, shares: q, price: Math.round((fs.reduce((n, f) => n + Math.abs(f.qty) * f.price, 0) / q) * 10000) / 10000 };
+        const fixed = { ...t, shares: q, price: Math.round((fs.reduce((n, f) => n + Math.abs(f.qty) * f.price, 0) / q) * 10000) / 10000, hops: t.hops ? { ...t.hops, filled: Math.min(...fs.map((f) => f.time)) } : t.hops };
         return { ...fixed, diff: fillDiff(fixed) };
       });
       for (const [id, fs] of byOrder) {

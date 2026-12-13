@@ -12,6 +12,7 @@ export const maxDuration = 45;
  * moment she gets a fill. Nothing else may call it.
  */
 async function handle(req: NextRequest) {
+  const arrived = Date.now();
   if (!mirrorCronAuthorized(req.headers.get("authorization"), req.nextUrl.searchParams.get("key"))) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -27,7 +28,12 @@ async function handle(req: NextRequest) {
     return NextResponse.json({ ok: true, creds: await listenerCreds() }, { headers: { "Cache-Control": "no-store" } });
   }
   const src = req.nextUrl.searchParams.get("source");
-  const r = await pollMirror(src === "stream" ? "stream" : src === "check" ? "check" : "cron");
+  // The listener's clock times (when it heard her fill, when it called), for the per-step timing.
+  const num = (k: string) => {
+    const v = Number(req.nextUrl.searchParams.get(k));
+    return Number.isFinite(v) && v > 0 ? v : null;
+  };
+  const r = await pollMirror(src === "stream" ? "stream" : src === "check" ? "check" : "cron", { arrived, heard: num("heard"), sent: num("sent"), tries: num("try") });
   return NextResponse.json(r, { status: r.ok || r.busy ? 200 : 500 });
 }
 

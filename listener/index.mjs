@@ -45,16 +45,21 @@ let SYMBOLS = new Set(["TQQQ", "SQQQ"]);
 // ---- Trigger the mirror: one call at a time; a fill that lands mid-call queues exactly one more. ----
 let inFlight = false;
 let again = false;
-async function trigger(why) {
+// When the listener heard the earliest message not yet handed to a call (sent along for the per-step timing).
+let heardAt = null;
+async function trigger(why, heard = Date.now()) {
+  heardAt = heardAt === null ? heard : Math.min(heardAt, heard);
   if (inFlight) {
     again = true;
     return;
   }
   inFlight = true;
+  const myHeard = heardAt;
+  heardAt = null;
   try {
     for (let attempt = 0; attempt < 8; attempt++) {
       const t0 = Date.now();
-      const res = await fetch(`${POLL}?source=stream`, { method: "POST", headers: { Authorization: `Bearer ${CRON}` }, signal: AbortSignal.timeout(40_000) }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: e.message }) }));
+      const res = await fetch(`${POLL}?source=stream&heard=${myHeard}&sent=${t0}&try=${attempt}`, { method: "POST", headers: { Authorization: `Bearer ${CRON}` }, signal: AbortSignal.timeout(40_000) }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: e.message }) }));
       const body = await res.json().catch(() => ({}));
       log(`poll (${why}) → ${res.status} in ${Date.now() - t0} ms`, JSON.stringify(body));
       // Busy = another check is mid-run (it frees the lock within about a second); no change seen = her position
@@ -69,7 +74,7 @@ async function trigger(why) {
     inFlight = false;
     if (again) {
       again = false;
-      void trigger("fill during the last call");
+      void trigger("fill during the last call", heardAt ?? Date.now());
     }
   }
 }
@@ -108,6 +113,7 @@ function connect() {
     sock.send(JSON.stringify({ action: "auth", key: keyId, secret }));
   });
   sock.on("message", (raw) => {
+    const heard = Date.now();
     let msg;
     try {
       msg = JSON.parse(raw.toString());
@@ -131,12 +137,12 @@ function connect() {
     const o = msg.data?.order ?? {};
     if ((ev === "fill" || ev === "partial_fill") && SYMBOLS.has(o.symbol)) {
       log(`her ${ev}: ${o.side} ${msg.data?.qty ?? o.filled_qty} ${o.symbol} @ ${msg.data?.price ?? o.filled_avg_price}`);
-      void trigger(`${o.symbol} ${ev}`);
+      void trigger(`${o.symbol} ${ev}`, heard);
     }
     // Her stop placed, moved or cancelled: the dashboard moves my take-profit to match (when that's switched on).
     else if (["new", "replaced", "canceled", "expired"].includes(ev) && /stop/.test(String(o.type ?? o.order_type ?? "")) && SYMBOLS.has(o.symbol)) {
       log(`her stop ${ev}: ${o.side} ${o.qty} ${o.symbol} stop ${o.stop_price}`);
-      void trigger(`${o.symbol} stop ${ev}`);
+      void trigger(`${o.symbol} stop ${ev}`, heard);
     }
   });
   sock.on("close", (code) => {

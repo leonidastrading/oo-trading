@@ -32,6 +32,7 @@ import {
   fillDays,
   wantTakeProfits,
   dayAccounts,
+  hopSegments,
   outsideEntryWindow,
   accountDayPl,
   takeProfitOrder,
@@ -723,5 +724,29 @@ describe("entry window", () => {
     expect(outsideEntryWindow(et("10:59"), w)).toBe(false);
     expect(outsideEntryWindow(et("11:00"), w)).toBe(true);
     expect(outsideEntryWindow(et("15:00"), null)).toBe(false);
+  });
+});
+
+describe("where the time goes", () => {
+  it("splits a listener-triggered trade into steps", () => {
+    const f = 1_000_000;
+    const seg = hopSegments({ herFillAt: f, hops: { source: "stream", heard: f + 120, sent: f + 125, arrived: f + 210, locked: f + 215, herRead: f + 480, schwabRead: f + 700, accepted: f + 950, filled: f + 1400 } });
+    expect(seg).toEqual({ toListener: 120, listenerWait: 5, toVercel: 85, lock: 5, herRead: 265, schwabRead: 220, order: 250, fill: 450 });
+  });
+  it("a minute-check trade shows the wait for the check instead", () => {
+    const seg = hopSegments({ herFillAt: 1000, hops: { source: "cron", arrived: 31_000, locked: 31_000, herRead: 31_300 } });
+    expect(seg).toEqual({ cron: 30_000, lock: 0, herRead: 300 });
+    expect(hopSegments({ herFillAt: 1000 })).toEqual({});
+  });
+  it("gives the median per step per day", () => {
+    const at = Date.parse("2026-12-14T15:00:00Z");
+    const mk = (d: number): MirrorTrade & { diff: ReturnType<typeof fillDiff> } => {
+      const t: MirrorTrade = { at: at + d + 2000, side: "SELL", symbol: "TQQQ", shares: 1, price: 45, dry: false, leg: "TQQQ+", why: "A-book long", herSymbol: "TQQQ", herPrice: 45, herFillAt: at + d, hops: { source: "stream", heard: at + d + 100, sent: at + d + 100, arrived: at + d + 100 + d / 1000, locked: at + d + 200, herRead: at + d + 500 } };
+      return { ...t, diff: fillDiff(t) };
+    };
+    const [day] = fillDays([mk(1000), mk(2000), mk(9000)], (x) => new Date(x).toISOString().slice(0, 10));
+    expect(day.hopTrades).toBe(3);
+    expect(day.hops?.toVercel).toBe(2);
+    expect(day.hops?.herRead).toBe(300);
   });
 });
