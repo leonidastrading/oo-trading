@@ -1,24 +1,40 @@
 // Mirror listener (runs on Railway, always on). It holds Alpaca's trade_updates stream open for her
-// paper account and, the moment a fill in an authorized ticker arrives, calls the dashboard's mirror poll, which reads
+// Alpaca account (paper or live) and, the moment a fill in an authorized ticker arrives, calls the dashboard's mirror poll, which reads
 // her positions, diffs them and sends my Schwab order. Every 5 s it also asks for a position check. The
 // once-a-minute Vercel cron stays as a backup.
 //
-// Env: ALPACA_KEY_ID, ALPACA_SECRET_KEY, CRON_SECRET (required);
-//      ALPACA_STREAM_URL (default wss://paper-api.alpaca.markets/stream),
-//      MIRROR_POLL_URL (default https://oo-trading.vercel.app/api/mirror/poll).
+// Her keys: the ones saved on the dashboard (Mirror → Her Alpaca account) are fetched from it and win; a change
+// there makes it reconnect within a minute. ALPACA_KEY_ID / ALPACA_SECRET_KEY / ALPACA_STREAM_URL are the fallback.
+// Env: CRON_SECRET (required); MIRROR_POLL_URL (default https://oo-trading.vercel.app/api/mirror/poll);
+//      ALPACA_KEY_ID, ALPACA_SECRET_KEY, ALPACA_STREAM_URL (default wss://paper-api.alpaca.markets/stream): fallback only.
 // It never logs a key or secret, and it never trades itself: all rules and orders stay on the server.
 import WebSocket from "ws";
 
 const env = (k, d) => process.env[k] || d;
-const KEY = env("ALPACA_KEY_ID");
-const SECRET = env("ALPACA_SECRET_KEY");
+const ENV_KEYS = { keyId: env("ALPACA_KEY_ID"), secret: env("ALPACA_SECRET_KEY"), stream: env("ALPACA_STREAM_URL", "wss://paper-api.alpaca.markets/stream") };
 const CRON = env("CRON_SECRET");
-const STREAM = env("ALPACA_STREAM_URL", "wss://paper-api.alpaca.markets/stream");
 const POLL = env("MIRROR_POLL_URL", "https://oo-trading.vercel.app/api/mirror/poll");
-const missing = [["ALPACA_KEY_ID", KEY], ["ALPACA_SECRET_KEY", SECRET], ["CRON_SECRET", CRON]].filter(([, v]) => !v).map(([k]) => k);
-if (missing.length) {
-  console.error(`Missing env: ${missing.join(", ")}`);
+if (!CRON) {
+  console.error("Missing env: CRON_SECRET");
   process.exit(1);
+}
+// The keys in use (never logged): from the dashboard when saved there, else the env vars; null = none anywhere yet.
+let KEYS = null;
+let keysVersion = null; // the dashboard's version of her keys, from the status check
+async function loadKeys() {
+  try {
+    const res = await fetch(`${POLL}?creds=1`, { headers: { Authorization: `Bearer ${CRON}` }, signal: AbortSignal.timeout(15_000) });
+    const body = await res.json();
+    if (!res.ok || body.ok !== true) throw new Error(`dashboard answered ${res.status}`);
+    const c = body.creds;
+    KEYS = c?.keyId && c?.secret && c?.stream ? c : ENV_KEYS.keyId && ENV_KEYS.secret ? ENV_KEYS : null;
+    log(`her keys: ${KEYS === c ? "from the dashboard" : KEYS ? "from env vars" : "none yet (enter them on the dashboard)"}${KEYS ? `, ${KEYS.stream}` : ""}`);
+    return true;
+  } catch (e) {
+    log(`could not fetch her keys from the dashboard: ${e.message}`);
+    if (!KEYS && ENV_KEYS.keyId && ENV_KEYS.secret) KEYS = ENV_KEYS;
+    return false;
+  }
 }
 
 const ts = () => new Date().toISOString();
@@ -73,7 +89,12 @@ const setStream = (s) => {
 };
 function connect() {
   if (paused || ws) return;
-  const sock = new WebSocket(STREAM);
+  if (!KEYS) {
+    setStream("unauthorized");
+    return; // the status check retries once keys appear on the dashboard
+  }
+  const { keyId, secret, stream: url } = KEYS;
+  const sock = new WebSocket(url);
   ws = sock;
   let alive = true;
   const ping = setInterval(() => {
@@ -83,8 +104,8 @@ function connect() {
   }, 30_000);
   sock.on("pong", () => (alive = true));
   sock.on("open", () => {
-    log(`connected to ${STREAM}`);
-    sock.send(JSON.stringify({ action: "auth", key: KEY, secret: SECRET }));
+    log(`connected to ${url}`);
+    sock.send(JSON.stringify({ action: "auth", key: keyId, secret }));
   });
   sock.on("message", (raw) => {
     let msg;
@@ -100,7 +121,7 @@ function connect() {
         setStream("connected");
         sock.send(JSON.stringify({ action: "listen", data: { streams: ["trade_updates"] } }));
       } else {
-        log("NOT authorized: check ALPACA_KEY_ID / ALPACA_SECRET_KEY");
+        log("NOT authorized: check her Alpaca keys on the dashboard");
         setStream("unauthorized");
       }
       return;
@@ -135,6 +156,17 @@ async function checkPaused() {
     const res = await fetch(`${POLL}?${q}`, { headers: { Authorization: `Bearer ${CRON}` }, signal: AbortSignal.timeout(15_000) });
     const body = await res.json();
     if (!res.ok || typeof body.paused !== "boolean") return; // unknown: keep things as they are
+    // Her keys changed on the dashboard (or were removed): fetch them and reconnect with them.
+    if (typeof body.keys === "string" && body.keys !== keysVersion) {
+      const first = keysVersion === null;
+      if ((await loadKeys()) || first) keysVersion = body.keys;
+      if (!first) {
+        log("her keys changed: reconnecting");
+        backoff = 1000;
+        if (ws) ws.close();
+        else if (!paused) connect();
+      }
+    }
     if (Array.isArray(body.symbols) && body.symbols.length) {
       const next = new Set(body.symbols);
       if ([...next].join() !== [...SYMBOLS].join()) log(`tickers: ${[...next].join(", ")}`);
@@ -173,7 +205,8 @@ async function positionCheck() {
 }
 
 log("mirror listener starting");
-await checkPaused();
+await checkPaused(); // also fetches her keys
+if (!KEYS) await loadKeys();
 connect();
 setInterval(checkPaused, 60_000);
 setInterval(positionCheck, CHECK_MS);

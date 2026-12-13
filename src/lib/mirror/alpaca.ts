@@ -1,4 +1,4 @@
-// Read-only client for her Alpaca (paper) account: positions and fills. Never places anything.
+// Read-only client for her Alpaca account (paper or live): positions and fills. Never places anything.
 import "server-only";
 import { kv } from "../kv";
 import type { MirrorConfig } from "./config";
@@ -21,7 +21,7 @@ async function alpacaGet<T>(c: MirrorConfig, path: string): Promise<T> {
     cache: "no-store",
     signal: AbortSignal.timeout(10_000),
   });
-  if (!res.ok) throw new Error(`Alpaca ${res.status} on ${path.split("?")[0]}${res.status === 401 || res.status === 403 ? " (check ALPACA_KEY_ID / ALPACA_SECRET_KEY)" : ""}`);
+  if (!res.ok) throw new Error(`Alpaca ${res.status} on ${path.split("?")[0]}${res.status === 401 || res.status === 403 ? ` (check her ${c.alpacaLive ? "live" : "paper"} Alpaca keys)` : ""}`);
   return (await res.json()) as T;
 }
 

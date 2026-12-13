@@ -179,6 +179,7 @@ export function MirrorPanel() {
                 </button>
                 {showSettings && (
                   <div className="mt-2 space-y-3">
+              <HerAlpacaKeys v={v} busy={busy} run={run} />
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-ink-2">Tickers:</span>
                 {v.tickers.map((t) => (
@@ -556,6 +557,82 @@ function OpenPl({ pl, shares }: { pl: number; shares: number }) {
     <div className={`text-xs ${plClass(per)}`}>
       {Math.abs(per) < 1 ? `${per > 0 ? "+" : per < 0 ? "−" : ""}${Math.abs(per * 100).toFixed(1)}¢` : money(per, { sign: true, cents: true })}/sh{" "}
       <span className="text-muted">({money(pl, { sign: true, cents: true })})</span>
+    </div>
+  );
+}
+
+/** Her Alpaca keys: entered here instead of env vars (stored encrypted; the secret never comes back to the browser). */
+function HerAlpacaKeys({ v, busy, run }: { v: MirrorView; busy: boolean; run: (body: Record<string, unknown>, done: string) => Promise<void> }) {
+  const [draft, setDraft] = useState<{ keyId: string; secret: string; live: boolean } | null>(null);
+  const k = v.herAlpaca;
+  const held = Object.entries(v.legs ?? {}).filter(([, n]) => Number(n) !== 0);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="text-xs text-ink-2">Her Alpaca account:</span>
+      {draft ? (
+        <form
+          className="flex w-full flex-wrap items-center gap-2"
+          autoComplete="off"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (held.length && !confirm(`The mirror still manages ${held.map(([t, n]) => `${n} ${t}`).join(", ")}. Saving pauses the mirror and her new account becomes the baseline when you resume. Flatten first if those positions came from her old account. Save anyway?`)) return;
+            void run({ action: "alpacaKeys", keyId: draft.keyId, secret: draft.secret, live: draft.live }, `Saved: her ${draft.live ? "LIVE" : "paper"} keys work. Mirror paused, resume when ready`).then(() => setDraft(null));
+          }}
+        >
+          <div className="flex overflow-hidden rounded-lg border border-border text-xs">
+            {[false, true].map((live) => (
+              <button
+                key={String(live)}
+                type="button"
+                onClick={() => setDraft({ ...draft, live })}
+                className={`px-2.5 py-1.5 ${draft.live === live ? (live ? "bg-loss text-page" : "bg-accent text-page") : "text-ink-2"}`}
+              >
+                {live ? "Live" : "Paper"}
+              </button>
+            ))}
+          </div>
+          <input className={`${inputCls} w-44`} placeholder="API key ID" value={draft.keyId} onChange={(e) => setDraft({ ...draft, keyId: e.target.value.trim() })} autoComplete="off" spellCheck={false} />
+          <input className={`${inputCls} w-56`} type="password" placeholder="Secret key" value={draft.secret} onChange={(e) => setDraft({ ...draft, secret: e.target.value.trim() })} autoComplete="new-password" />
+          <button type="submit" disabled={busy || !draft.keyId || !draft.secret} className="rounded-lg bg-accent px-2 py-1 text-xs font-semibold text-page disabled:opacity-50">
+            Test &amp; save
+          </button>
+          <button type="button" className="rounded-lg border border-border px-2 py-1 text-xs" onClick={() => setDraft(null)}>
+            Cancel
+          </button>
+          <span className="w-full text-xs text-muted">
+            Checked with Alpaca before saving, then stored encrypted. The secret is never shown again. Saving pauses the mirror; when you resume, her positions at that moment are the baseline (nothing is copied from before).
+          </span>
+        </form>
+      ) : (
+        <>
+          <b className="text-sm">
+            {k.source === "none" ? (
+              "no keys yet"
+            ) : (
+              <>
+                <span className={k.live ? "text-loss" : ""}>{k.live ? "LIVE" : "Paper"}</span>
+                {k.account ? ` · account …${k.account}` : ""}
+                {k.keyIdEnd ? ` · key …${k.keyIdEnd}` : ""}
+              </>
+            )}
+          </b>
+          <span className="text-xs text-muted">
+            {k.source === "dashboard" ? `saved here ${k.savedAt ? formatDateTimeET(k.savedAt) : ""}` : k.source === "env" ? "from env vars (Vercel / Railway)" : ""}
+          </span>
+          <button className="text-xs text-accent underline" onClick={() => setDraft({ keyId: "", secret: "", live: true })}>
+            {k.source === "dashboard" ? "Replace" : "Enter keys"}
+          </button>
+          {k.source === "dashboard" && (
+            <button
+              disabled={busy}
+              className="text-xs text-loss underline"
+              onClick={() => confirm("Remove her keys from the dashboard? The mirror pauses and falls back to the env vars, if any.") && void run({ action: "alpacaKeysClear" }, "Her keys removed; mirror paused")}
+            >
+              Remove
+            </button>
+          )}
+        </>
+      )}
     </div>
   );
 }

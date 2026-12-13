@@ -12,6 +12,7 @@ import { cached } from "../cache";
 import { normalizeTransactions, type Fill, type SchwabTransaction } from "../realized";
 import { etParts } from "../time";
 import { herAccount, herFills, herHistory, herPositions, herTarget, type HerDetail } from "./alpaca";
+import { clearHerCreds, herCredsView, loadHerCreds, saveHerCreds, streamUrlFor, testAlpacaKeys, type HerCredsView } from "./creds";
 import { MirrorConfigError, mirrorConfig, MIRROR_MODES, type MirrorConfig, type MirrorMode } from "./config";
 import {
   DEFAULT_EXT_LIMIT_PCT,
@@ -670,7 +671,7 @@ async function reconcile(ctx: Ctx, positions: Positions, prices: Record<string, 
 async function inStep(): Promise<boolean> {
   const s = await loadState();
   if (s.paused || !s.her) return true;
-  const c = mirrorConfig();
+  const c = await mirrorConfig();
   if (!c.enabled) return true;
   const u = universeOf(s);
   const { positions } = await herTarget(c, u.symbols);
@@ -714,7 +715,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
     };
     let c: MirrorConfig;
     try {
-      c = mirrorConfig();
+      c = await mirrorConfig();
     } catch (e) {
       status(`Not running: ${(e as Error).message}`, "error");
       await saveState(s);
@@ -935,10 +936,74 @@ export interface Health {
 }
 
 /** For the Railway listener: paused (dashboard or MIRROR_ENABLED=false) and the authorized tickers. */
-export async function mirrorStatus(): Promise<{ paused: boolean; symbols: string[] }> {
+export async function mirrorStatus(): Promise<{ paused: boolean; symbols: string[]; keys: string }> {
   const s = await loadState();
   const off = (process.env.MIRROR_ENABLED ?? "").trim().toLowerCase() === "false";
-  return { paused: off || s.paused, symbols: universeOf(s).symbols };
+  const v = await herCredsView();
+  // Changes whenever her keys are saved or removed, so the listener knows to fetch them again and reconnect.
+  return { paused: off || s.paused, symbols: universeOf(s).symbols, keys: v.source === "dashboard" ? `dashboard-${v.savedAt}` : "env" };
+}
+
+/** For the Railway listener only (CRON_SECRET): her keys saved on the dashboard and the stream they belong to; null = use its env vars. */
+export async function listenerCreds(): Promise<{ keyId: string; secret: string; stream: string } | null> {
+  const k = await loadHerCreds();
+  return k ? { keyId: k.keyId, secret: k.secret, stream: streamUrlFor(k.live) } : null;
+}
+
+/**
+ * Save her Alpaca keys from the dashboard (tested against Alpaca first). A new account is a new set of positions and
+ * fills, so the mirror pauses and forgets what it knew about her; resuming takes her positions then as the baseline.
+ * My Schwab positions and the mirror's leg counts are left as they are.
+ */
+export async function setHerAlpacaKeys(raw: { keyId?: unknown; secret?: unknown; live?: unknown } | null): Promise<{ ok: boolean; error?: string; account?: string }> {
+  const keyId = String(raw?.keyId ?? "").trim();
+  const secret = String(raw?.secret ?? "").trim();
+  const live = raw?.live === true;
+  if (!/^[A-Za-z0-9]{8,64}$/.test(keyId)) return { ok: false, error: "That key ID doesn't look right (letters and digits, like PK… or AK…)" };
+  if (!/^[A-Za-z0-9/+=_-]{16,128}$/.test(secret)) return { ok: false, error: "That secret doesn't look right" };
+  const t = await testAlpacaKeys(keyId, secret, live);
+  if (!t.ok) return { ok: false, error: t.error };
+  const r = await withMirrorLock(async () => {
+    const s = await loadState();
+    const log = new Logger();
+    await saveHerCreds(keyId, secret, live, t.account);
+    forgetHer(s);
+    await savePending([]);
+    log.add(`Her Alpaca keys saved on the dashboard: ${live ? "LIVE" : "paper"} account …${t.account}${t.status && t.status !== "ACTIVE" ? ` (status ${t.status})` : ""}, key …${keyId.slice(-4)}. Mirror paused: resume when ready; her positions then are the baseline`, "warn");
+    await saveState(s);
+    await log.flush();
+    return { ok: true, account: t.account };
+  });
+  return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
+}
+
+/** Remove her dashboard keys: the mirror goes back to the env vars (if any), paused, like a key change. */
+export async function clearHerAlpacaKeys(): Promise<{ ok: boolean; error?: string }> {
+  const r = await withMirrorLock(async () => {
+    const s = await loadState();
+    const log = new Logger();
+    await clearHerCreds();
+    forgetHer(s);
+    await savePending([]);
+    log.add("Her Alpaca keys removed from the dashboard (env vars used, if set). Mirror paused", "warn");
+    await saveState(s);
+    await log.flush();
+    return { ok: true };
+  });
+  return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
+}
+
+/** Pause and drop everything learned from her old account; fills before now are never read. */
+function forgetHer(s: MirrorState) {
+  s.paused = true;
+  s.her = null;
+  s.cursor = new Date().toISOString();
+  s.seenFills = [];
+  s.herOrders = {};
+  s.legEntry = {};
+  s.herRecent = [];
+  s.herHeldSince = {};
+  s.lastStatus = null;
 }
 
 /**
@@ -951,7 +1016,7 @@ export async function flattenAll(all: boolean): Promise<{ ok: boolean; error?: s
     const log = new Logger();
     const s = await loadState();
     try {
-      const c = mirrorConfig();
+      const c = await mirrorConfig();
       s.paused = true;
       s.lastStatus = null;
       await savePending([]);
@@ -1034,7 +1099,7 @@ export async function approvePending(id: string): Promise<{ ok: boolean; error?:
     const log = new Logger();
     const s = await loadState();
     try {
-      const c = mirrorConfig();
+      const c = await mirrorConfig();
       if (!c.enabled) return { ok: false, error: "MIRROR_ENABLED is false" };
       const pending = await loadPending();
       const p = pending.find((x) => x.id === id);
@@ -1248,6 +1313,7 @@ export interface MirrorView {
   session: string;
   liveSwitch: boolean;
   health: { listener: Health; cron: Health; alpaca: Health; schwab: Health };
+  herAlpaca: HerCredsView;
 }
 
 export async function mirrorView(): Promise<MirrorView> {
@@ -1255,7 +1321,7 @@ export async function mirrorView(): Promise<MirrorView> {
   let c: MirrorConfig | null = null;
   let configError: string | null = null;
   try {
-    c = mirrorConfig();
+    c = await mirrorConfig();
   } catch (e) {
     configError = e instanceof MirrorConfigError ? e.message : String(e);
   }
@@ -1322,7 +1388,7 @@ export async function mirrorView(): Promise<MirrorView> {
         : beat.stream === "paused"
           ? { level: quiet ? "ok" : "warn", text: "Railway listener: disconnected because the mirror is paused" }
           : beat.stream === "unauthorized"
-            ? { level: "down", text: "Railway listener: Alpaca refused the keys (check ALPACA_KEY_ID / ALPACA_SECRET_KEY on Railway)" }
+            ? { level: "down", text: "Railway listener: Alpaca refused her keys (re-enter them under Her Alpaca account)" }
             : { level: "warn", text: `Railway listener: running but ${beat.stream === "connecting" ? "still connecting to" : "disconnected from"} Alpaca's stream${beat.since ? ` (${ago(beat.since)})` : ""}; it keeps retrying` };
   const cronHealth: Health =
     quiet ? { level: "ok", text: `Every-minute check: ${s.paused ? "paused" : "off"}` }
@@ -1339,6 +1405,7 @@ export async function mirrorView(): Promise<MirrorView> {
   const schwabHealth: Health = !schwab.connected ? { level: "down", text: `Schwab: ${schwab.message}` } : mineError ? { level: "warn", text: `Schwab: ${mineError}` } : { level: "ok", text: `Schwab: ${schwab.message}` };
   return {
     health: { listener, cron: cronHealth, alpaca: alpacaHealth, schwab: schwabHealth },
+    herAlpaca: await herCredsView(),
     configError,
     enabled: c?.enabled ?? false,
     mode: c ? modeOf(s, c) : (s.mode ?? "dry_run"),
@@ -1396,7 +1463,7 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
   const s = await loadState();
   let c: MirrorConfig | null = null;
   try {
-    c = mirrorConfig();
+    c = await mirrorConfig();
   } catch {
     c = null;
   }

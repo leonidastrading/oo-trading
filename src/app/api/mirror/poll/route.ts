@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { requireKv } from "@/lib/apiGuard";
 import { mirrorCronAuthorized } from "@/lib/mirror/config";
-import { listenerHeartbeat, mirrorStatus, pollMirror } from "@/lib/mirror/engine";
+import { listenerCreds, listenerHeartbeat, mirrorStatus, pollMirror } from "@/lib/mirror/engine";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 45;
@@ -21,6 +21,10 @@ async function handle(req: NextRequest) {
   if (req.nextUrl.searchParams.get("status") === "1") {
     await listenerHeartbeat(req.nextUrl.searchParams.get("stream"), Number(req.nextUrl.searchParams.get("since")));
     return NextResponse.json({ ok: true, ...(await mirrorStatus()) });
+  }
+  // The listener fetches her dashboard-saved keys here (null = use its own env vars). Never cached.
+  if (req.nextUrl.searchParams.get("creds") === "1") {
+    return NextResponse.json({ ok: true, creds: await listenerCreds() }, { headers: { "Cache-Control": "no-store" } });
   }
   const src = req.nextUrl.searchParams.get("source");
   const r = await pollMirror(src === "stream" ? "stream" : src === "check" ? "check" : "cron");

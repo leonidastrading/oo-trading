@@ -1,6 +1,8 @@
-// Inverse mirror settings, all from env vars (secrets are never stored or logged). Validated on every use:
-// a missing or malformed value stops the mirror with a message that names it.
+// Inverse mirror settings from env vars, plus her Alpaca keys: the ones saved on the dashboard (encrypted, see
+// creds.ts) win over ALPACA_KEY_ID / ALPACA_SECRET_KEY. Validated on every use: a missing or malformed value stops
+// the mirror with a message that names it. Secrets are never logged.
 import "server-only";
+import { ALPACA_LIVE, ALPACA_PAPER, loadHerCreds } from "./creds";
 import type { SizingConfig, SizingMode } from "./logic";
 
 export type MirrorMode = "dry_run" | "approve" | "auto";
@@ -12,6 +14,9 @@ export interface MirrorConfig {
   alpacaBase: string;
   alpacaKeyId: string;
   alpacaSecret: string;
+  /** Where her keys came from, and whether they are for her live account. */
+  alpacaSource: "dashboard" | "env";
+  alpacaLive: boolean;
   sizing: SizingConfig;
 }
 
@@ -27,24 +32,32 @@ function num(name: string, fallback: number, opts: { int?: boolean; min?: number
   return v;
 }
 
-/** Read and check every mirror env var. Throws MirrorConfigError naming the first problem. */
-export function mirrorConfig(): MirrorConfig {
-  const missing = ["ALPACA_KEY_ID", "ALPACA_SECRET_KEY", "CRON_SECRET"].filter((k) => !process.env[k]);
-  if (missing.length) throw new MirrorConfigError(`Missing env var${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}`);
+/** Read and check every mirror setting. Throws MirrorConfigError naming the first problem. */
+export async function mirrorConfig(): Promise<MirrorConfig> {
+  let saved;
+  try {
+    saved = await loadHerCreds();
+  } catch (e) {
+    throw new MirrorConfigError((e as Error).message);
+  }
+  const missing = (saved ? ["CRON_SECRET"] : ["ALPACA_KEY_ID", "ALPACA_SECRET_KEY", "CRON_SECRET"]).filter((k) => !process.env[k]);
+  if (missing.length) throw new MirrorConfigError(`Missing ${saved ? "env var" : "her Alpaca keys (enter them under Her Alpaca account) or env var"}${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}`);
   const sizingRaw = (process.env.MIRROR_SIZING || "shares").trim();
   if (!["shares", "multiplier", "match", "fixed_dollars"].includes(sizingRaw)) throw new MirrorConfigError(`MIRROR_SIZING must be shares, multiplier, match or fixed_dollars (got "${sizingRaw}")`);
   const modeRaw = (process.env.MIRROR_MODE || "dry_run").trim();
   if (!MIRROR_MODES.includes(modeRaw as MirrorMode)) throw new MirrorConfigError(`MIRROR_MODE must be dry_run, approve or auto (got "${modeRaw}")`);
   const enabledRaw = (process.env.MIRROR_ENABLED ?? "true").trim().toLowerCase();
   if (!["true", "false", ""].includes(enabledRaw)) throw new MirrorConfigError(`MIRROR_ENABLED must be true or false (got "${process.env.MIRROR_ENABLED}")`);
-  const base = (process.env.ALPACA_BASE_URL || "https://paper-api.alpaca.markets").replace(/\/+$/, "");
+  const base = saved ? (saved.live ? ALPACA_LIVE : ALPACA_PAPER) : (process.env.ALPACA_BASE_URL || ALPACA_PAPER).replace(/\/+$/, "");
   if (!/^https:\/\//.test(base)) throw new MirrorConfigError("ALPACA_BASE_URL must start with https://");
   return {
     enabled: enabledRaw !== "false",
     envMode: modeRaw as MirrorMode,
     alpacaBase: base,
-    alpacaKeyId: process.env.ALPACA_KEY_ID!,
-    alpacaSecret: process.env.ALPACA_SECRET_KEY!,
+    alpacaKeyId: saved ? saved.keyId : process.env.ALPACA_KEY_ID!,
+    alpacaSecret: saved ? saved.secret : process.env.ALPACA_SECRET_KEY!,
+    alpacaSource: saved ? "dashboard" : "env",
+    alpacaLive: base === ALPACA_LIVE,
     sizing: {
       mode: sizingRaw as SizingMode,
       shares: num("MIRROR_SHARES", 1, { int: true, min: 1 }),
