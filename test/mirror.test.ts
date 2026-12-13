@@ -694,3 +694,21 @@ describe("stats per account copied", () => {
     expect(accountDayPl([], "Live …8192", 50, () => 1)).toBe(0);
   });
 });
+
+describe("fill delay", () => {
+  it("doesn't time catch-up trades, and gives the median", () => {
+    const base = { side: "SELL" as const, symbol: "TQQQ", shares: 1, price: 45, dry: false, leg: "TQQQ+", herSymbol: "TQQQ", herPrice: 45 };
+    const at = Date.parse("2026-12-09T15:00:00Z");
+    const trades: MirrorTrade[] = [
+      { ...base, at: at + 1000, herFillAt: at, why: "her long TQQQ 0 → 1" },
+      { ...base, at: at + 2000, herFillAt: at, why: "her long TQQQ 1 → 2" },
+      { ...base, at: at + 3000, herFillAt: at, why: "her long TQQQ 2 → 3" },
+      { ...base, at: at + 600_000, herFillAt: at, why: "check: her long TQQQ is 3, you should hold 3 (have 2)" },
+    ];
+    const [d] = fillDays(trades.map((t) => ({ ...t, diff: fillDiff(t) })), (x) => new Date(x).toISOString().slice(0, 10));
+    expect(d.medianDelaySec).toBe(2);
+    expect(d.maxDelaySec).toBe(3);
+    expect(d.catchUps).toBe(1);
+    expect(d.trades).toBe(4);
+  });
+});

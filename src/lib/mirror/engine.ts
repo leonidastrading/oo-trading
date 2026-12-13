@@ -72,6 +72,7 @@ import {
   dayAccounts,
   accountDayPl,
   tradeAccount,
+  isCatchUp,
 } from "./logic";
 
 const K = {
@@ -1867,7 +1868,8 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
       if (t.leg.includes("*") || (t.herSymbol && t.herSymbol !== t.symbol)) return t;
       const m = herOrderFor(t, her.fills, s.direction);
       if (!m) return t;
-      const fixed = { ...t, herSymbol: t.symbol, herPrice: m.price, herFillAt: m.at };
+      // A catch-up trade answers no particular fill of hers: compare prices, but don't time it.
+      const fixed = { ...t, herSymbol: t.symbol, herPrice: m.price, herFillAt: isCatchUp(t) ? null : m.at };
       return { ...fixed, diff: fillDiff(fixed) };
     });
   }
@@ -1919,7 +1921,9 @@ export async function mirrorFillHistory(): Promise<FillDay[]> {
   for (const [k, v] of Object.entries(saved)) {
     const d = typeof v === "string" ? (JSON.parse(v) as FillDay) : v;
     // The saved one has the exact pairing, unless trades came after it was saved (then the ledger is newer).
-    if (d?.date && d.trades >= (rows.get(k)?.trades ?? 0)) rows.set(k, d);
+    // Rows saved before v2 timed catch-up trades against an old fill of hers: the ledger wins while it has the day.
+    const led = rows.get(k);
+    if (d?.date && d.trades >= (led?.trades ?? 0) && (d.v === 2 || !led)) rows.set(k, d);
   }
   return [...rows.values()].sort((a, b) => (a.date === b.date ? a.account.localeCompare(b.account) : b.date.localeCompare(a.date)));
 }

@@ -36,8 +36,8 @@ export function MirrorFillHistory() {
     return [...m.entries()];
   }, [rows, kind]);
   const csv = () => {
-    const head = ["date", "copied_from", "mode", "trades", "my_shares", "matched_trades", "slippage_usd", "cents_per_share", "worst_trade_usd", "avg_delay_s", "max_delay_s", "estimated"];
-    const lines = rows.map((d) => [d.date, d.account, d.dry ? "dry_run" : "live", d.trades, d.shares, d.matched, d.slippage, d.centsPerShare ?? "", d.worst ?? "", d.avgDelaySec ?? "", d.maxDelaySec ?? "", d.estimated ? "yes" : ""].join(","));
+    const head = ["date", "copied_from", "mode", "trades", "my_shares", "matched_trades", "slippage_usd", "cents_per_share", "worst_trade_usd", "avg_delay_s", "median_delay_s", "max_delay_s", "catch_ups", "estimated"];
+    const lines = rows.map((d) => [d.date, d.account, d.dry ? "dry_run" : "live", d.trades, d.shares, d.matched, d.slippage, d.centsPerShare ?? "", d.worst ?? "", d.avgDelaySec ?? "", d.medianDelaySec ?? "", d.maxDelaySec ?? "", d.catchUps ?? "", d.estimated ? "yes" : ""].join(","));
     const url = URL.createObjectURL(new Blob([[head.join(","), ...lines].join("\n")], { type: "text/csv" }));
     const a = Object.assign(document.createElement("a"), { href: url, download: `mirror-fills-by-day-${kind}.csv` });
     a.click();
@@ -86,7 +86,7 @@ export function MirrorFillHistory() {
                   {kind === "all" && <th className="py-1 pr-2 font-normal">Mode</th>}
                   <th className="py-1 pr-2 text-right font-normal">Trades</th>
                   <th className="py-1 pr-2 text-right font-normal">My shares</th>
-                  <th className="py-1 pr-2 text-right font-normal">Avg delay</th>
+                  <th className="py-1 pr-2 text-right font-normal" title="half my trades went out faster than this after her fill">Median delay</th>
                   <th className="py-1 pr-2 text-right font-normal">Max delay</th>
                   <th className="py-1 pr-2 text-right font-normal">Mine − hers /sh</th>
                   <th className="py-1 pr-2 text-right font-normal">Worst trade</th>
@@ -102,9 +102,10 @@ export function MirrorFillHistory() {
                     <td className="py-1 pr-2 text-right">
                       {d.trades}
                       {d.matched < d.trades && <span className="text-muted" title="trades without her fill price (corrections, or her fill not found): not in the slippage"> ({d.matched} matched)</span>}
+                      {!!d.catchUps && <span className="text-muted" title="catch-up trades by the minute check: not timed"> · {d.catchUps} catch-up</span>}
                     </td>
                     <td className="py-1 pr-2 text-right">{d.shares.toLocaleString("en-US")}</td>
-                    <td className="py-1 pr-2 text-right">{d.avgDelaySec === null ? "—" : `${d.avgDelaySec}s`}</td>
+                    <td className="py-1 pr-2 text-right">{(d.medianDelaySec ?? d.avgDelaySec) === null ? "—" : `${d.medianDelaySec ?? d.avgDelaySec}s`}</td>
                     <td className="py-1 pr-2 text-right">{d.maxDelaySec === null ? "—" : `${d.maxDelaySec}s`}</td>
                     <td className={`py-1 pr-2 text-right ${costCls(d.centsPerShare)}`}>{cents(d.centsPerShare)}</td>
                     <td className={`py-1 pr-2 text-right ${costCls(d.worst)}`}>{d.worst === null ? "—" : money(d.worst, { sign: true, cents: true })}</td>
@@ -118,7 +119,8 @@ export function MirrorFillHistory() {
           </div>
           <div className="text-xs text-muted">
             Each of my fills vs the fill of hers that triggered it: my price − hers × my shares, added up per day. + = it cost me
-            (I bought higher or sold lower than she did), − = I got a better price. Delay = her fill to my order. &ldquo;Copied
+            (I bought higher or sold lower than she did), − = I got a better price. Delay = her fill to my order, for trades answering a fill of hers; catch-ups (the minute check fixing a
+            position) aren&rsquo;t timed. &ldquo;Copied
             from&rdquo; is her Alpaca account (the A-book) at the time; trades from before accounts were recorded were all her paper
             account. ≈ = partly estimated (trades in the opposite ETF).
           </div>

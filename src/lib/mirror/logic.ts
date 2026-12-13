@@ -720,7 +720,13 @@ export interface FillDay {
   centsPerShare: number | null;
   worst: number | null;
   avgDelaySec: number | null;
+  /** Half my trades were placed faster than this after her fill. */
+  medianDelaySec?: number | null;
   maxDelaySec: number | null;
+  /** Catch-up trades (the minute check fixing a position): not an answer to a fill of hers, so not timed. */
+  catchUps?: number;
+  /** 2 = catch-ups not timed (older saved rows timed them against an old fill of hers). */
+  v?: number;
   /** Some trades' cost estimated (opposite ETF). */
   estimated: boolean;
 }
@@ -755,6 +761,16 @@ export function accountDayPl(owners: string[], account: string, whole: number, s
 
 export const fillDayKey = (d: Pick<FillDay, "date" | "account" | "dry">) => `${d.date}|${d.account}|${d.dry ? "dry" : "live"}`;
 
+/** A trade placed by the minute check to fix a position, not in answer to one fill of hers. */
+export const isCatchUp = (t: Pick<MirrorTrade, "why">) => /^check:/.test(t.why ?? "");
+
+function median(xs: number[]): number | null {
+  if (!xs.length) return null;
+  const a = [...xs].sort((x, y) => x - y);
+  const m = a.length >> 1;
+  return Math.round((a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2) * 10) / 10;
+}
+
 /** Group trades (each with its FillDiff) into FillDay rows. `dateOf` gives a trade's ET date. */
 export function fillDays(trades: (MirrorTrade & { diff: FillDiff })[], dateOf: (at: number) => string): FillDay[] {
   const m = new Map<string, FillDay & { delays: number[] }>();
@@ -764,7 +780,7 @@ export function fillDays(trades: (MirrorTrade & { diff: FillDiff })[], dateOf: (
     const k = fillDayKey(base);
     let d = m.get(k);
     if (!d) {
-      d = { ...base, trades: 0, shares: 0, matched: 0, matchedShares: 0, slippage: 0, centsPerShare: null, worst: null, avgDelaySec: null, maxDelaySec: null, estimated: false, delays: [] };
+      d = { ...base, trades: 0, shares: 0, matched: 0, matchedShares: 0, slippage: 0, centsPerShare: null, worst: null, avgDelaySec: null, medianDelaySec: null, maxDelaySec: null, catchUps: 0, estimated: false, v: 2, delays: [] };
       m.set(k, d);
     }
     d.trades++;
@@ -775,8 +791,9 @@ export function fillDays(trades: (MirrorTrade & { diff: FillDiff })[], dateOf: (
       d.slippage += t.diff.lagCost;
       d.worst = d.worst === null ? t.diff.lagCost : Math.max(d.worst, t.diff.lagCost);
       if (t.diff.estimated) d.estimated = true;
-      if (t.diff.delaySec !== null) d.delays.push(t.diff.delaySec);
+      if (t.diff.delaySec !== null && !isCatchUp(t)) d.delays.push(t.diff.delaySec);
     }
+    if (isCatchUp(t)) d.catchUps = (d.catchUps ?? 0) + 1;
   }
   return [...m.values()]
     .map(({ delays, ...d }) => ({
@@ -784,6 +801,7 @@ export function fillDays(trades: (MirrorTrade & { diff: FillDiff })[], dateOf: (
       slippage: Math.round(d.slippage * 100) / 100,
       centsPerShare: d.matchedShares ? Math.round((d.slippage / d.matchedShares) * 10000) / 100 : null,
       avgDelaySec: delays.length ? Math.round((delays.reduce((a, b) => a + b, 0) / delays.length) * 10) / 10 : null,
+      medianDelaySec: median(delays),
       maxDelaySec: delays.length ? Math.max(...delays) : null,
     }))
     .sort((a, b) => (a.date === b.date ? a.account.localeCompare(b.account) : b.date.localeCompare(a.date)));
