@@ -11,12 +11,20 @@ export const streamUrlFor = (live: boolean) => (live ? "wss://api.alpaca.markets
 
 const K = "mirror:her-alpaca";
 
-interface Stored {
+export type Slot = "paper" | "live";
+
+interface StoredKey {
   keyId: string;
   enc: string; // base64 iv(12) | tag(16) | ciphertext
-  live: boolean;
   savedAt: number;
   account?: string; // her account number's last 4, from the test on save
+}
+
+/** Both of her accounts' keys, and which one the mirror copies. */
+interface Stored {
+  paper?: StoredKey;
+  live?: StoredKey;
+  active: Slot;
 }
 
 export interface HerCreds {
@@ -48,39 +56,73 @@ function decrypt(b64: string): string {
 }
 
 async function read(): Promise<Stored | null> {
-  const v = await kv().get<Stored | string>(K);
+  const v = await kv().get<Record<string, unknown> | string>(K);
   if (!v) return null;
-  return typeof v === "string" ? (JSON.parse(v) as Stored) : v;
+  const o = (typeof v === "string" ? JSON.parse(v) : v) as Record<string, unknown>;
+  // First version held one account: { keyId, enc, live, savedAt, account }.
+  if (typeof o.keyId === "string") {
+    const slot: Slot = o.live === true ? "live" : "paper";
+    return { [slot]: { keyId: o.keyId, enc: String(o.enc), savedAt: Number(o.savedAt), account: o.account as string | undefined }, active: slot } as Stored;
+  }
+  const st = o as unknown as Stored;
+  return st.paper || st.live ? st : null;
 }
 
-/** Her keys from the dashboard, or null when none are saved (the env vars are used then). Throws if they can't be decrypted. */
+async function write(st: Stored | null): Promise<void> {
+  if (!st || (!st.paper && !st.live)) await kv().del(K);
+  else await kv().set(K, JSON.stringify(st));
+}
+
+/** The keys of the account the mirror copies, or null when none are saved (the env vars are used then). Throws if they can't be decrypted. */
 export async function loadHerCreds(): Promise<HerCreds | null> {
-  const s = await read();
-  if (!s) return null;
+  const st = await read();
+  const k = st?.[st.active];
+  if (!st || !k) return null;
   let secret: string;
   try {
-    secret = decrypt(s.enc);
+    secret = decrypt(k.enc);
   } catch {
     throw new Error("Her saved Alpaca keys can't be decrypted (MIRROR_CREDS_KEY or NEXTAUTH_SECRET changed): enter them again");
   }
-  return { keyId: s.keyId, secret, live: s.live, savedAt: s.savedAt, account: s.account };
+  return { keyId: k.keyId, secret, live: st.active === "live", savedAt: k.savedAt, account: k.account };
 }
 
 /** What the dashboard may show: never the secret. */
+export interface HerSlotView {
+  keyIdEnd: string;
+  account: string | null;
+  savedAt: number;
+}
 export interface HerCredsView {
+  /** Where the copied account's keys come from. */
   source: "dashboard" | "env" | "none";
+  /** The copied account is live. */
   live: boolean;
   keyIdEnd: string | null;
   account: string | null;
   savedAt: number | null;
+  /** Which saved account is copied (null = none saved here) and what each slot holds. */
+  active: Slot | null;
+  slots: Record<Slot, HerSlotView | null>;
 }
 
+const slotView = (k?: StoredKey): HerSlotView | null => (k ? { keyIdEnd: k.keyId.slice(-4), account: k.account ?? null, savedAt: k.savedAt } : null);
+
 export async function herCredsView(): Promise<HerCredsView> {
-  const s = await read().catch(() => null);
-  if (s) return { source: "dashboard", live: s.live, keyIdEnd: s.keyId.slice(-4), account: s.account ?? null, savedAt: s.savedAt };
+  const st = await read().catch(() => null);
+  const slots = { paper: slotView(st?.paper), live: slotView(st?.live) };
+  const k = st?.[st.active];
+  if (st && k) return { source: "dashboard", live: st.active === "live", keyIdEnd: k.keyId.slice(-4), account: k.account ?? null, savedAt: k.savedAt, active: st.active, slots };
   const envKey = process.env.ALPACA_KEY_ID;
-  if (envKey && process.env.ALPACA_SECRET_KEY) return { source: "env", live: /\/\/api\.alpaca\.markets/.test(process.env.ALPACA_BASE_URL ?? ""), keyIdEnd: envKey.slice(-4), account: null, savedAt: null };
-  return { source: "none", live: false, keyIdEnd: null, account: null, savedAt: null };
+  if (envKey && process.env.ALPACA_SECRET_KEY) return { source: "env", live: /\/\/api\.alpaca\.markets/.test(process.env.ALPACA_BASE_URL ?? ""), keyIdEnd: envKey.slice(-4), account: null, savedAt: null, active: null, slots };
+  return { source: "none", live: false, keyIdEnd: null, account: null, savedAt: null, active: null, slots };
+}
+
+/** A version of the copied account's keys: changes when it is switched, replaced or removed. */
+export async function herCredsVersion(): Promise<string> {
+  const st = await read().catch(() => null);
+  const k = st?.[st.active];
+  return st && k ? `dashboard-${st.active}-${k.savedAt}` : "env";
 }
 
 /** Ask Alpaca for the account these keys open, so a typo or a paper/live mix-up is caught before saving. */
@@ -104,11 +146,35 @@ export async function testAlpacaKeys(keyId: string, secret: string, live: boolea
   }
 }
 
-export async function saveHerCreds(keyId: string, secret: string, live: boolean, account: string): Promise<void> {
-  const v: Stored = { keyId, enc: encrypt(secret), live, savedAt: Date.now(), account };
-  await kv().set(K, JSON.stringify(v));
+/**
+ * Save one account's keys. Returns whether the copied account changed: true when it is the copied one, or the
+ * first keys saved (which then become the copied account).
+ */
+export async function saveHerCreds(slot: Slot, keyId: string, secret: string, account: string): Promise<boolean> {
+  const st = (await read()) ?? { active: slot };
+  const first = !st[st.active];
+  st[slot] = { keyId, enc: encrypt(secret), savedAt: Date.now(), account };
+  if (first) st.active = slot;
+  await write(st);
+  return st.active === slot;
 }
 
-export async function clearHerCreds(): Promise<void> {
-  await kv().del(K);
+/** Copy the other saved account. False if no keys are saved for it. */
+export async function switchHerCreds(slot: Slot): Promise<boolean> {
+  const st = await read();
+  if (!st?.[slot]) return false;
+  st.active = slot;
+  await write(st);
+  return true;
+}
+
+/** Remove one account's keys. Returns whether the copied account changed (it was the copied one). */
+export async function clearHerCreds(slot: Slot): Promise<boolean> {
+  const st = await read();
+  if (!st?.[slot]) return false;
+  delete st[slot];
+  const changed = st.active === slot;
+  if (changed) st.active = slot === "live" ? "paper" : "live";
+  await write(st);
+  return changed;
 }

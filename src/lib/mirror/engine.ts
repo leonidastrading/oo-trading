@@ -12,7 +12,7 @@ import { cached } from "../cache";
 import { normalizeTransactions, type Fill, type SchwabTransaction } from "../realized";
 import { etParts } from "../time";
 import { herAccount, herFills, herHistory, herPositions, herTarget, type HerDetail } from "./alpaca";
-import { clearHerCreds, herCredsView, loadHerCreds, saveHerCreds, streamUrlFor, testAlpacaKeys, type HerCredsView } from "./creds";
+import { clearHerCreds, herCredsVersion, herCredsView, loadHerCreds, saveHerCreds, streamUrlFor, testAlpacaKeys, switchHerCreds, type HerCredsView, type Slot } from "./creds";
 import { MirrorConfigError, mirrorConfig, MIRROR_MODES, type MirrorConfig, type MirrorMode } from "./config";
 import {
   DEFAULT_EXT_LIMIT_PCT,
@@ -948,9 +948,8 @@ export interface Health {
 export async function mirrorStatus(): Promise<{ paused: boolean; symbols: string[]; keys: string }> {
   const s = await loadState();
   const off = (process.env.MIRROR_ENABLED ?? "").trim().toLowerCase() === "false";
-  const v = await herCredsView();
-  // Changes whenever her keys are saved or removed, so the listener knows to fetch them again and reconnect.
-  return { paused: off || s.paused, symbols: universeOf(s).symbols, keys: v.source === "dashboard" ? `dashboard-${v.savedAt}` : "env" };
+  // Changes whenever the copied account is switched, replaced or removed, so the listener fetches its keys and reconnects.
+  return { paused: off || s.paused, symbols: universeOf(s).symbols, keys: await herCredsVersion() };
 }
 
 /** For the Railway listener only (CRON_SECRET): her keys saved on the dashboard and the stream they belong to; null = use its env vars. */
@@ -959,47 +958,79 @@ export async function listenerCreds(): Promise<{ keyId: string; secret: string; 
   return k ? { keyId: k.keyId, secret: k.secret, stream: streamUrlFor(k.live) } : null;
 }
 
+const slotName = (slot: Slot) => (slot === "live" ? "LIVE" : "paper");
+const busyErr = { ok: false, error: "Busy with a poll, try again in a few seconds" };
+
 /**
- * Save her Alpaca keys from the dashboard (tested against Alpaca first). A new account is a new set of positions and
- * fills, so the mirror pauses and forgets what it knew about her; resuming takes her positions then as the baseline.
- * My Schwab positions and the mirror's leg counts are left as they are.
+ * Save the keys of one of her Alpaca accounts (paper or live), tested against Alpaca first. When that is the
+ * account being copied (or the first one saved), the copied account changes: a new set of positions and fills,
+ * so the mirror pauses and forgets what it knew about her; resuming takes her positions then as the baseline.
+ * Saving the other account's keys changes nothing until you switch to it. My Schwab positions and the mirror's
+ * leg counts are left as they are.
  */
-export async function setHerAlpacaKeys(raw: { keyId?: unknown; secret?: unknown; live?: unknown } | null): Promise<{ ok: boolean; error?: string; account?: string }> {
+export async function setHerAlpacaKeys(raw: { keyId?: unknown; secret?: unknown; live?: unknown } | null): Promise<{ ok: boolean; error?: string; account?: string; switched?: boolean }> {
   const keyId = String(raw?.keyId ?? "").trim();
   const secret = String(raw?.secret ?? "").trim();
-  const live = raw?.live === true;
+  const slot: Slot = raw?.live === true ? "live" : "paper";
   if (!/^[A-Za-z0-9]{8,64}$/.test(keyId)) return { ok: false, error: "That key ID doesn't look right (letters and digits, like PK… or AK…)" };
   if (!/^[A-Za-z0-9/+=_-]{16,128}$/.test(secret)) return { ok: false, error: "That secret doesn't look right" };
-  const t = await testAlpacaKeys(keyId, secret, live);
+  const t = await testAlpacaKeys(keyId, secret, slot === "live");
   if (!t.ok) return { ok: false, error: t.error };
   const r = await withMirrorLock(async () => {
     const s = await loadState();
     const log = new Logger();
-    await saveHerCreds(keyId, secret, live, t.account);
-    forgetHer(s);
-    await savePending([]);
-    log.add(`Her Alpaca keys saved on the dashboard: ${live ? "LIVE" : "paper"} account …${t.account}${t.status && t.status !== "ACTIVE" ? ` (status ${t.status})` : ""}, key …${keyId.slice(-4)}. Mirror paused: resume when ready; her positions then are the baseline`, "warn");
+    const changed = await saveHerCreds(slot, keyId, secret, t.account);
+    const what = `her ${slotName(slot)} account …${t.account}${t.status && t.status !== "ACTIVE" ? ` (status ${t.status})` : ""}, key …${keyId.slice(-4)}`;
+    if (changed) {
+      forgetHer(s);
+      await savePending([]);
+      log.add(`Keys saved for ${what}, now the account copied. Mirror paused: resume when ready; her positions then are the baseline`, "warn");
+    } else log.add(`Keys saved for ${what} (not copied: switch to it under Her Alpaca accounts)`, "info");
     await saveState(s);
     await log.flush();
-    return { ok: true, account: t.account };
+    return { ok: true, account: t.account, switched: changed };
   });
-  return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
+  return "busy" in r ? busyErr : r;
 }
 
-/** Remove her dashboard keys: the mirror goes back to the env vars (if any), paused, like a key change. */
-export async function clearHerAlpacaKeys(): Promise<{ ok: boolean; error?: string }> {
+/** Copy her other saved account (paper ↔ live). The mirror pauses, like any change of the copied account. */
+export async function switchHerAlpaca(raw: unknown): Promise<{ ok: boolean; error?: string }> {
+  const slot: Slot = raw === "live" ? "live" : "paper";
   const r = await withMirrorLock(async () => {
+    const v = await herCredsView();
+    if (v.active === slot) return { ok: true };
     const s = await loadState();
     const log = new Logger();
-    await clearHerCreds();
+    if (!(await switchHerCreds(slot))) return { ok: false, error: `No keys saved for her ${slotName(slot)} account yet` };
     forgetHer(s);
     await savePending([]);
-    log.add("Her Alpaca keys removed from the dashboard (env vars used, if set). Mirror paused", "warn");
+    const k = v.slots[slot];
+    log.add(`Now copying her ${slotName(slot)} account${k?.account ? ` …${k.account}` : ""}. Mirror paused: resume when ready; her positions then are the baseline`, "warn");
     await saveState(s);
     await log.flush();
     return { ok: true };
   });
-  return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
+  return "busy" in r ? busyErr : r;
+}
+
+/** Remove one account's keys. If it was the copied one, the mirror pauses and copies the other saved account (or the env vars). */
+export async function clearHerAlpacaKeys(raw: unknown): Promise<{ ok: boolean; error?: string }> {
+  const slot: Slot = raw === "live" ? "live" : "paper";
+  const r = await withMirrorLock(async () => {
+    const s = await loadState();
+    const log = new Logger();
+    const changed = await clearHerCreds(slot);
+    if (changed) {
+      forgetHer(s);
+      await savePending([]);
+      const v = await herCredsView();
+      log.add(`Her ${slotName(slot)} keys removed. Now copying ${v.source === "dashboard" ? `her ${v.live ? "LIVE" : "paper"} account` : v.source === "env" ? "the env-var account" : "nothing (no keys)"}. Mirror paused`, "warn");
+    } else log.add(`Her ${slotName(slot)} keys removed (not the copied account)`, "info");
+    await saveState(s);
+    await log.flush();
+    return { ok: true };
+  });
+  return "busy" in r ? busyErr : r;
 }
 
 /** Pause and drop everything learned from her old account; fills before now are never read. */
