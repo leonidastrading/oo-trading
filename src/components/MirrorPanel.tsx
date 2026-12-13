@@ -180,6 +180,7 @@ export function MirrorPanel() {
                 {showSettings && (
                   <div className="mt-2 space-y-3">
               <HerAlpacaKeys v={v} busy={busy} run={run} />
+              <StopTakeProfit v={v} busy={busy} run={run} />
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-ink-2">Tickers:</span>
                 {v.tickers.map((t) => (
@@ -664,6 +665,51 @@ function HerAlpacaKeys({ v, busy, run }: { v: MirrorView; busy: boolean; run: (b
         );
       })}
       <div className="text-xs text-muted">Switching the account copied pauses the mirror; when you resume, her positions at that moment are the baseline (nothing from before is copied).</div>
+    </div>
+  );
+}
+
+/** "Take-profit at her stop": switch, and the limit orders of mine now waiting at Schwab. */
+function StopTakeProfit({ v, busy, run }: { v: MirrorView; busy: boolean; run: (body: Record<string, unknown>, done: string) => Promise<void> }) {
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-ink-2">Take-profit at her stop:</span>
+        <div className="flex overflow-hidden rounded-lg border border-border text-xs">
+          {[false, true].map((on) => (
+            <button
+              key={String(on)}
+              disabled={busy || v.stopTp === on}
+              onClick={() =>
+                (!on || confirm("Turn on take-profit at her stop? When she has a stop order (e.g. her OCO's stop), a limit order of yours waits at Schwab at the same price and follows it when she moves it. If she exits and yours hasn't filled within 1 second, it is cancelled and you exit at market.")) &&
+                void run({ action: "stopTp", on }, on ? "Take-profit at her stop is on" : "Take-profit at her stop is off (any waiting orders cancelled)")
+              }
+              className={`px-2.5 py-1 ${v.stopTp === on ? "bg-accent text-page" : "text-ink-2"}`}
+            >
+              {on ? "On" : "Off"}
+            </button>
+          ))}
+        </div>
+        <span className="text-xs text-muted">
+          a limit order of yours waits at Schwab at her stop price (her stop is your take-profit), moves when she moves it, and goes to market if hers fills and yours doesn&apos;t within 1 s. Invert, regular hours only.
+        </span>
+      </div>
+      {v.takeProfits.length > 0 && (
+        <ul className="pl-3 text-xs">
+          {v.takeProfits.map((t) => (
+            <li key={t.symbol}>
+              <span className="font-semibold">{t.dry ? "Dry run: " : "Waiting at Schwab: "}</span>
+              {t.side.replace(/_/g, " ")} {t.shares - t.filled} {t.symbol} limit {t.price.toFixed(2)}
+              {t.filled ? ` (${t.filled} filled)` : ""}
+              <span className="text-muted">
+                {" "}
+                · since {formatDateTimeET(t.at)}
+                {t.orderId ? ` · order ${t.orderId}` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

@@ -68,10 +68,11 @@ export function MirrorPnlCard() {
 
   return (
     <div className="space-y-3">
+      {d.account && <div className="text-xs text-muted">Stats for her {d.account} account: my side counts only trades copied from it.</div>}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <Tile label="Her today" v={d.her.today} note="her whole Alpaca account" />
         <Tile label="Her this week" v={d.her.week} note="since Monday" />
-        <Tile label="Me today" v={d.mine.today} note={d.kind === "live" ? "my Schwab fills in these tickers" : `mirror ${kindNote}`} />
+        <Tile label="Me today" v={d.mine.today} note={d.kind === "live" ? `my Schwab fills in these tickers${d.account ? `, copied from ${d.account}` : ""}` : `mirror ${kindNote}`} />
         <Tile label="Me this week" v={d.mine.week} note="since Monday" />
       </div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">

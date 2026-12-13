@@ -30,6 +30,12 @@ import {
   addsFor,
   fillDiff,
   fillDays,
+  wantTakeProfits,
+  dayAccounts,
+  accountDayPl,
+  takeProfitOrder,
+  nearStop,
+  type HerOpenOrder,
   type FillDiff,
   herSymbolsPnl,
   sellShares,
@@ -627,5 +633,64 @@ describe("fillDays", () => {
     const old = rows[2];
     expect(old).toMatchObject({ trades: 3, shares: 30, matched: 2, matchedShares: 20, slippage: 1.5, centsPerShare: 7.5, worst: 1, avgDelaySec: 0.2, maxDelaySec: 0.3 });
     expect(rows[0]).toMatchObject({ trades: 1, slippage: -0.2, centsPerShare: -2 });
+  });
+});
+
+describe("take-profit at her stop", () => {
+  const stop = (o: Partial<HerOpenOrder>): HerOpenOrder => ({ id: "s1", symbol: "TQQQ", side: "sell", qty: 100, filled: 0, type: "stop", stop: 44.5, ...o });
+  it("her long with a sell stop: a buy-to-cover limit at her stop for my whole short", () => {
+    const w = wantTakeProfits({ TQQQ: 100 }, [stop({})], { "TQQQ+": 30 }, "invert", U);
+    expect(w.TQQQ).toEqual({ symbol: "TQQQ", leg: "TQQQ+", side: "BUY_TO_COVER", price: 44.5, shares: 30, stopId: "s1" });
+  });
+  it("her short with a buy stop: a sell limit for my long", () => {
+    const w = wantTakeProfits({ SQQQ: -50 }, [stop({ symbol: "SQQQ", side: "buy", qty: 50, stop: 48.1, type: "stop_limit" })], { "SQQQ-": 7 }, "invert", U);
+    expect(w.SQQQ).toMatchObject({ leg: "SQQQ-", side: "SELL", price: 48.1, shares: 7 });
+  });
+  it("ignores her limits (OCO take-profit half), entry stops and stops on the wrong side", () => {
+    const orders = [stop({ type: "limit", stop: null }), stop({ side: "buy", stop: 50 })];
+    expect(wantTakeProfits({ TQQQ: 100 }, orders, { "TQQQ+": 30 }, "invert", U)).toEqual({});
+  });
+  it("nearest stop first, sized by its share of her position", () => {
+    const orders = [stop({ id: "far", qty: 50, stop: 43 }), stop({ id: "near", qty: 50, stop: 44 })];
+    expect(wantTakeProfits({ TQQQ: 100 }, orders, { "TQQQ+": 31 }, "invert", U).TQQQ).toMatchObject({ stopId: "near", price: 44, shares: 15 });
+  });
+  it("none in copy, with no mirror shares, or for a leg on hold", () => {
+    expect(wantTakeProfits({ TQQQ: 100 }, [stop({})], { "TQQQ+": 30 }, "copy", U)).toEqual({});
+    expect(wantTakeProfits({ TQQQ: 100 }, [stop({})], {}, "invert", U)).toEqual({});
+    expect(wantTakeProfits({ TQQQ: 100 }, [stop({})], { "TQQQ+": 30 }, "invert", U, { "TQQQ+": 100 })).toEqual({});
+  });
+  it("partly filled stop counts what is left", () => {
+    expect(wantTakeProfits({ TQQQ: 100 }, [stop({ qty: 100, filled: 60 })], { "TQQQ+": 10 }, "invert", U).TQQQ?.shares).toBe(4);
+  });
+  it("order shape and the near-stop test", () => {
+    expect(takeProfitOrder({ symbol: "TQQQ", side: "BUY_TO_COVER", price: 44.5, shares: 30 })).toEqual({
+      orderType: "LIMIT",
+      session: "NORMAL",
+      duration: "DAY",
+      orderStrategyType: "SINGLE",
+      price: "44.50",
+      orderLegCollection: [{ instruction: "BUY_TO_COVER", quantity: 30, instrument: { symbol: "TQQQ", assetType: "EQUITY" } }],
+    });
+    expect(nearStop(44.45, 44.5)).toBe(true);
+    expect(nearStop(46, 44.5)).toBe(false);
+    expect(nearStop(null, 44.5)).toBe(false);
+  });
+});
+
+describe("stats per account copied", () => {
+  const day = (at: number) => new Date(at).toISOString().slice(0, 10);
+  const T = (d: string, side: "BUY" | "SELL", shares: number, herAccount?: string): MirrorTrade => ({ at: Date.parse(`${d}T15:00:00Z`), side, symbol: "TQQQ", shares, price: 45, dry: false, leg: "TQQQ-", why: "", herAccount });
+  it("a day belongs to the accounts traded that day, plus the one whose shares were carried in", () => {
+    const trades = [T("2026-12-07", "SELL", 10), T("2026-12-07", "BUY", 10), T("2026-12-08", "SELL", 5), T("2026-12-14", "SELL", 3, "Live …8192")];
+    expect(dayAccounts(trades, "2026-12-07", day)).toEqual(["Paper"]);
+    expect(dayAccounts(trades, "2026-12-10", day)).toEqual(["Paper"]); // still holding paper's 5
+    expect(dayAccounts(trades, "2026-12-14", day).sort()).toEqual(["Live …8192", "Paper"]);
+    expect(dayAccounts([T("2026-12-07", "SELL", 10), T("2026-12-07", "BUY", 10)], "2026-12-09", day)).toEqual([]);
+  });
+  it("counts the whole day, none of it, or the account's own share", () => {
+    expect(accountDayPl(["Paper"], "Live …8192", 92.97, () => 1)).toBe(0);
+    expect(accountDayPl(["Live …8192"], "Live …8192", 50, () => 1)).toBe(50);
+    expect(accountDayPl(["Paper", "Live …8192"], "Live …8192", 50, () => 12)).toBe(12);
+    expect(accountDayPl([], "Live …8192", 50, () => 1)).toBe(0);
   });
 });

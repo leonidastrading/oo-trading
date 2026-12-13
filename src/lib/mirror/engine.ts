@@ -60,10 +60,18 @@ import {
   entryStart,
   fillDays,
   fillDayKey,
+  nearStop,
+  takeProfitOrder,
+  wantTakeProfits,
+  type HerOpenOrder,
+  type TpWant,
   type FillDay,
   type PtFill,
   type PricePoint,
   type LegEntry,
+  dayAccounts,
+  accountDayPl,
+  tradeAccount,
 } from "./logic";
 
 const K = {
@@ -75,6 +83,8 @@ const K = {
   trades: "mirror:trades",
   curve: (date: string) => `mirror:curve:${date}`,
   daily: (kind: PnlKind) => `mirror:daily:${kind}`,
+  /** Days that mixed her accounts: "date|account" -> my P/L from that account's trades only. */
+  dailySplit: (kind: PnlKind) => `mirror:daily-split:${kind}`,
   // Per-day fill summaries, kept after the trade ledger (last TRADES_MAX trades) drops a day's trades.
   fillDays: "mirror:filldays",
 };
@@ -134,6 +144,27 @@ export interface MirrorState {
   sameTicker?: boolean;
   /** What that move did, logged by the next poll. */
   migrationNote?: string;
+  /** "Take-profit at her stop" (off unless switched on): a limit order of mine waits at Schwab at her stop price. */
+  stopTp?: boolean;
+  /** Those take-profits now at Schwab, one per symbol. */
+  tp?: Record<string, TpOrder>;
+  /** Legs a take-profit closed while she still held: not opened again until her position changes (leg → hers then). */
+  tpHold?: Record<string, number>;
+}
+
+/** A take-profit limit of mine at Schwab (id null in a dry run: only logged). */
+export interface TpOrder {
+  id: string | null;
+  symbol: string;
+  leg: string;
+  side: "BUY_TO_COVER" | "SELL";
+  price: number;
+  shares: number;
+  /** Shares of it filled so far (already taken off the leg). */
+  filled: number;
+  stopId: string;
+  at: number;
+  dry: boolean;
 }
 
 export type SizingChoice = { mode: "shares"; shares: number } | { mode: "multiplier"; multiplier: number };
@@ -401,6 +432,13 @@ async function samplePnl(throttle = false): Promise<void> {
   await store().set(K.curve(date), JSON.stringify([...curve, point].slice(-1500)), { px: 8 * 86_400_000 });
   await store().hset(K.daily("dry"), date, point.dry);
   await store().hset(K.daily("live"), date, point.live);
+  // A day that mixed her accounts (switched mid-day): also each account's share, for the per-account stats.
+  for (const kind of ["dry", "live"] as const) {
+    const mine = trades.filter((t) => t.dry === (kind === "dry"));
+    const owners = dayAccounts(mine, date, etDate);
+    if (owners.length < 2) continue;
+    for (const a of owners) await store().hset(K.dailySplit(kind), `${date}|${a}`, pnlSince(mine.filter((t) => tradeAccount(t) === a), dayStart, last, prev));
+  }
 }
 
 interface Ctx {
@@ -429,6 +467,23 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     await savePending(pending);
     log.add(`Waiting for approval (5 min): ${label}${intent.shares ? `, ${intent.shares} sh` : ""}`, "trade");
     return false;
+  }
+  // A take-profit of mine waiting in this symbol goes first (confirmed), so the two can't both fill.
+  if (s.tp?.[intent.symbol]) {
+    const before = s.legs[intent.leg] ?? 0;
+    if (!(await tpBeforeOrder(ctx, intent.symbol, !intent.open, herFillAt))) {
+      log.add(`Skipped ${label}: the take-profit in ${intent.symbol} isn't confirmed cancelled yet (retried on the next check)`, "error");
+      return false;
+    }
+    const byTp = before - (s.legs[intent.leg] ?? 0);
+    if (!intent.open && byTp > 0 && intent.shares !== null) {
+      const rest = Math.max(0, intent.shares - byTp);
+      if (rest === 0) {
+        log.add(`Your take-profit already closed ${byTp} ${intent.symbol}: nothing left for ${label}`, "trade");
+        return true;
+      }
+      intent = { ...intent, shares: rest, why: `${intent.why}; ${byTp} closed by the take-profit` };
+    }
   }
   let acct: TradingAccount;
   let bid = 0;
@@ -515,6 +570,175 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
       const e = intent.entry;
       s.legEntry[intent.leg] = { order: e.order, herLot: e.herLot, mine: shares, at: e.at, orders: e.orders ?? (e.order ? [e.order] : []), lot: (e.orders ?? []).length || e.order ? {} : undefined };
     }
+  }
+  return true;
+}
+
+// ---- Take-profit at her stop ----
+// With the setting on (invert, regular hours, auto or dry run), each position of hers with a protective stop gets
+// a limit order of mine waiting at Schwab at that price: her stop is my take-profit, filled with no copy delay.
+// It moves, resizes and goes away with her stop. Before any other order of mine in that symbol it is cancelled
+// and Schwab has confirmed it, so the two can never both fill.
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const tpLabel = (t: Pick<TpOrder, "side" | "shares" | "symbol" | "price">) => `${t.side.replace(/_/g, " ")} ${t.shares} ${t.symbol} limit ${t.price.toFixed(2)}`;
+
+/** Her protective stop orders count only with the setting on, in invert, while orders can rest at Schwab. */
+function tpActive(s: MirrorState, mode: MirrorMode): boolean {
+  return !!s.stopTp && !s.paused && s.direction === "invert" && (mode === "auto" || mode === "dry_run") && marketSession(sessionNow()) === "regular" && !pastCutoff(sessionNow(), s.cutoff);
+}
+
+/** A fill of my take-profit: off the leg, into the trade ledger (paired with her stop price). */
+async function tpFilled(s: MirrorState, log: Logger, c: MirrorConfig, t: TpOrder, filledNow: number, avg: number | null) {
+  const delta = filledNow - t.filled;
+  if (!(delta > 0)) return;
+  t.filled = filledNow;
+  s.legs[t.leg] = Math.max(0, (s.legs[t.leg] ?? 0) - delta);
+  const px = avg ?? t.price;
+  log.add(`Take-profit filled: ${t.side.replace(/_/g, " ")} ${delta} ${t.symbol} @ ${px} (her stop ${t.price.toFixed(2)}) · Schwab order ${t.id}`, "trade");
+  const fillAt = s.lastFillAt[t.symbol] ?? null;
+  await recordTrade({ at: Date.now(), checked: true, side: t.side === "SELL" ? "SELL" : "BUY", instruction: t.side, symbol: t.symbol, shares: delta, price: px, dry: false, leg: t.leg, why: `take-profit at her stop ${t.price.toFixed(2)}`, orderId: t.id, herSymbol: t.symbol, herPrice: t.price, herFillAt: fillAt !== null && Date.now() - fillAt < 60_000 ? fillAt : null, herAccount: herAccountLabel(c) });
+  // Closed while she is still in (her stop hasn't filled): don't buy it back until her position changes.
+  if (!(s.legs[t.leg] > 0) && s.her && (s.her[t.symbol] ?? 0) !== 0) (s.tpHold ??= {})[t.leg] = s.her[t.symbol];
+}
+
+/** Read one take-profit at Schwab: book any new fill; true once it is no longer working (and it's dropped). */
+async function tpSync(s: MirrorState, log: Logger, c: MirrorConfig, acct: TradingAccount, sym: string): Promise<boolean> {
+  const t = s.tp?.[sym];
+  if (!t) return true;
+  if (t.dry || !t.id) return false;
+  type O = { status?: string; filledQuantity?: number; orderActivityCollection?: { executionLegs?: { price?: number; quantity?: number }[] }[] };
+  let o: O | null;
+  try {
+    o = (await schwabOrder<O>("GET", `/trader/v1/accounts/${acct.hash}/orders/${t.id}`)).data;
+  } catch (e) {
+    if (/\b404\b|not found/i.test((e as Error).message)) {
+      delete s.tp![sym];
+      return true;
+    }
+    throw e;
+  }
+  const ex = (o?.orderActivityCollection ?? []).flatMap((a) => a.executionLegs ?? []);
+  const q = ex.reduce((n, l) => n + (l.quantity ?? 0), 0);
+  const avg = q > 0 ? Math.round((ex.reduce((n, l) => n + (l.price ?? 0) * (l.quantity ?? 0), 0) / q) * 100) / 100 : null;
+  await tpFilled(s, log, c, t, Number(o?.filledQuantity ?? q) || 0, avg);
+  const st = String(o?.status ?? "");
+  if (st && !OPEN_STATUSES.has(st) && st !== "PENDING_CANCEL") {
+    delete s.tp![sym];
+    return true;
+  }
+  return false;
+}
+
+/** Cancel a take-profit and wait for Schwab to confirm it is no longer working (fills booked). False = not confirmed. */
+async function tpCancel(s: MirrorState, log: Logger, c: MirrorConfig, sym: string, why: string): Promise<boolean> {
+  const t = s.tp?.[sym];
+  if (!t) return true;
+  if (t.dry || !t.id) {
+    delete s.tp![sym];
+    log.add(`DRY RUN — take-profit ${tpLabel(t)} would be cancelled: ${why}`, "trade");
+    return true;
+  }
+  let acct: TradingAccount;
+  try {
+    acct = await tradingAccount();
+    await schwabOrder("DELETE", `/trader/v1/accounts/${acct.hash}/orders/${t.id}`).catch(() => undefined); // already filled or gone: the reads below tell
+    for (let i = 0; i < 10; i++) {
+      if (await tpSync(s, log, c, acct, sym)) {
+        log.add(`Take-profit ${tpLabel(t)} cancelled${t.filled ? ` (${t.filled} had filled)` : ""}: ${why}`, "trade");
+        return true;
+      }
+      await sleep(150);
+    }
+  } catch (e) {
+    log.add(`Couldn't cancel take-profit ${tpLabel(t)} (Schwab order ${t.id}): ${(e as Error).message}`, "error");
+    return false;
+  }
+  log.add(`Take-profit ${tpLabel(t)} (Schwab order ${t.id}) not confirmed cancelled yet: holding my other ${sym} orders until it is`, "error");
+  return false;
+}
+
+/** Cancel every take-profit (pause, switch off, flatten, account switch). */
+async function tpCancelAll(s: MirrorState, log: Logger, c: MirrorConfig | null, why: string): Promise<void> {
+  for (const sym of Object.keys(s.tp ?? {})) {
+    const t = s.tp![sym];
+    if (!c) {
+      log.add(`Take-profit ${tpLabel(t)} (Schwab order ${t.id ?? "dry run"}) dropped without a check (${why}): cancel it in Schwab if it's still open`, "error");
+      delete s.tp![sym];
+      continue;
+    }
+    await tpCancel(s, log, c, sym, why);
+  }
+}
+
+/**
+ * Before any order of mine in a symbol with a take-profit waiting: when she has just exited at her stop, give mine
+ * 1 second from her fill to fill there; then cancel it (confirmed). False = couldn't confirm: don't send the order.
+ */
+async function tpBeforeOrder(ctx: Ctx, sym: string, closing: boolean, herFillAt: number | null): Promise<boolean> {
+  const t = ctx.s.tp?.[sym];
+  if (!t) return true;
+  if (closing && !t.dry && herFillAt && nearStop(ctx.s.lastFillPrice[sym], t.price)) {
+    const wait = herFillAt + 1000 - Date.now();
+    if (wait > 0) await sleep(Math.min(wait, 1000));
+  }
+  return tpCancel(ctx.s, ctx.log, ctx.c, sym, closing ? "she's out, the rest goes at market" : "re-placed after this order");
+}
+
+/** Bring the take-profits at Schwab in line with her stops: place, move, resize or cancel. */
+async function tpReconcile(ctx: Ctx, positions: Positions, herOpen: HerOpenOrder[], u: Universe): Promise<void> {
+  const { s, log, c, mode } = ctx;
+  s.tp ??= {};
+  const on = tpActive(s, mode);
+  const want = (): Record<string, TpWant> => (on ? wantTakeProfits(positions, herOpen, s.legs, s.direction, u, s.tpHold ?? {}) : {});
+  let w = want();
+  let acct: TradingAccount | null = null;
+  for (const sym of [...new Set([...Object.keys(s.tp), ...Object.keys(w)])]) {
+    const have = s.tp[sym];
+    if (have && !have.dry && have.id) {
+      try {
+        acct ??= await tradingAccount();
+        if (await tpSync(s, log, c, acct, sym)) w = want(); // it filled or ended: the legs may have changed
+      } catch (e) {
+        log.add(`Take-profit check for ${sym} failed: ${(e as Error).message}`, "error");
+        continue;
+      }
+    }
+    const h = s.tp[sym];
+    const x = w[sym];
+    if (h && x && h.side === x.side && Math.abs(h.price - x.price) < 0.005 && h.shares - h.filled === x.shares) continue;
+    if (h) {
+      if (!(await tpCancel(s, log, c, sym, x ? `her stop is now ${x.price.toFixed(2)} for ${x.shares} of mine` : on ? "no stop of hers under this position now" : "take-profit off for now"))) continue;
+      w = want();
+    }
+    const y = w[sym];
+    if (!y) continue;
+    if (mode === "dry_run") {
+      s.tp[sym] = { id: null, symbol: y.symbol, leg: y.leg, side: y.side, price: y.price, shares: y.shares, filled: 0, stopId: y.stopId, at: Date.now(), dry: true };
+      log.add(`DRY RUN — would place take-profit ${tpLabel(y)} at her stop (not simulated filling)`, "trade");
+      continue;
+    }
+    try {
+      acct ??= await tradingAccount();
+      const r = await schwabOrder("POST", `/trader/v1/accounts/${acct.hash}/orders`, takeProfitOrder(y));
+      s.tp[sym] = { id: r.orderId ?? null, symbol: y.symbol, leg: y.leg, side: y.side, price: y.price, shares: y.shares, filled: 0, stopId: y.stopId, at: Date.now(), dry: false };
+      log.add(`Take-profit placed: ${tpLabel(y)} at her stop · Schwab order ${r.orderId ?? "(no id)"}`, "trade");
+      if (!r.orderId) log.add("Schwab gave no order id for that take-profit: cancel it in Schwab if you switch this off", "error");
+    } catch (e) {
+      log.add(`Take-profit refused (${tpLabel(y)}): ${isAuthError(e) ? "Schwab login expired, reconnect in Settings" : (e as Error).message}`, "error");
+    }
+  }
+}
+
+/** For the quick check: true when the take-profits at Schwab match her stops (nothing to place, move or cancel). */
+function tpInStep(s: MirrorState, mode: MirrorMode, positions: Positions, herOpen: HerOpenOrder[], u: Universe): boolean {
+  const w = tpActive(s, mode) ? wantTakeProfits(positions, herOpen, s.legs, s.direction, u, s.tpHold ?? {}) : {};
+  const have = s.tp ?? {};
+  const keys = new Set([...Object.keys(have), ...Object.keys(w)]);
+  for (const k of keys) {
+    const h = have[k];
+    const x = w[k];
+    if (!h || !x || h.side !== x.side || Math.abs(h.price - x.price) >= 0.005 || h.shares - h.filled !== x.shares) return false;
   }
   return true;
 }
@@ -648,7 +872,7 @@ async function reconcile(ctx: Ctx, positions: Positions, prices: Record<string, 
   const noOpens = pastCutoff(sessionNow(), s.cutoff);
   const queued = mode === "approve" ? new Set((await loadPending()).map((p) => p.intent.leg)) : new Set<string>();
   for (const leg of legKeys(u)) {
-    if (touched.has(leg) || queued.has(leg) || (s.legRetryAt[leg] ?? 0) > Date.now()) continue;
+    if (touched.has(leg) || queued.has(leg) || (s.legRetryAt[leg] ?? 0) > Date.now() || leg in (s.tpHold ?? {})) continue;
     const her = legHer(leg);
     const held = s.legs[leg] ?? 0;
     const want = legShouldHold(leg, positions[her] ?? 0, held, s.legEntry[leg], proportional, ctx.sizing.mode === "multiplier" ? ctx.sizing.multiplier : undefined);
@@ -683,14 +907,15 @@ async function inStep(): Promise<boolean> {
   const c = await mirrorConfig();
   if (!c.enabled) return true;
   const u = universeOf(s);
-  const { positions } = await herTarget(c, u.symbols);
+  const { positions, orders } = await herTarget(c, u.symbols);
   if (u.symbols.some((sym) => (positions[sym] ?? 0) !== (s.her?.[sym] ?? 0))) return false;
+  if ((s.stopTp || Object.keys(s.tp ?? {}).length) && !tpInStep(s, modeOf(s, c), positions, orders, u)) return false;
   const sizing = sizingOf(s, c);
   const proportional = sizing.mode === "shares" || sizing.mode === "fixed_dollars";
   // Buys the check wouldn't place anyway (after the cutoff, or in approve mode) don't count as out of step.
   const noBuys = pastCutoff(sessionNow(), s.cutoff) || modeOf(s, c) === "approve";
   return legKeys(u).every((leg) => {
-    if ((s.legRetryAt?.[leg] ?? 0) > Date.now()) return true;
+    if ((s.legRetryAt?.[leg] ?? 0) > Date.now() || leg in (s.tpHold ?? {})) return true;
     const held = s.legs[leg] ?? 0;
     const w = legShouldHold(leg, positions[legHer(leg)] ?? 0, held, s.legEntry?.[leg], proportional, sizing.mode === "multiplier" ? sizing.multiplier : undefined);
     if (w.target === null || w.target === held) return true;
@@ -731,6 +956,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       await log.flush();
       return { ok: false, error: (e as Error).message };
     }
+    if ((!c.enabled || s.paused) && Object.keys(s.tp ?? {}).length) await tpCancelAll(s, log, c, s.paused ? "mirror paused" : "MIRROR_ENABLED is false");
     if (!c.enabled) {
       status("MIRROR_ENABLED is false: watching nothing, placing nothing", "warn");
       await saveState(s);
@@ -812,6 +1038,8 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       s.herHeldSince = g.since;
       if (newlyHeld) log.add(`Her position read smaller with no sale of hers behind it (${g.held.join(", ")}): waiting for her fills before trading`);
       positions = g.accepted;
+      // A leg a take-profit closed while she stayed in opens again only once her position changes.
+      for (const [leg, was] of Object.entries(s.tpHold ?? {})) if ((positions[legHer(leg)] ?? 0) !== was) delete s.tpHold![leg];
       const d = diffPositions(s.her, positions, s.legs, s.direction, u);
       if (d.baselined.length) log.add(`Baseline recorded (no trade): ${d.baselined.map((x) => `${x} ${positions[x] ?? 0}`).join(", ")}`);
       for (const n of d.notes) log.add(n);
@@ -901,6 +1129,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron"): 
       // lock for her next fill as soon as its own order is out.
       await fixLots(newFills);
       if (marketSession(sessionNow()) !== "closed") await reconcile(ctx, positions, prices, u, touched, proportional, source === "cron");
+      if (s.stopTp || Object.keys(s.tp ?? {}).length) await tpReconcile(ctx, positions, herOpen, u);
       s.her = { ...positions };
       for (const k of Object.keys(s.her)) if (!u.symbols.includes(k)) delete s.her[k];
       status(`Running: ${s.direction} her trades (${mode.replace("_", " ")})`, "info");
@@ -979,6 +1208,8 @@ export async function setHerAlpacaKeys(raw: { keyId?: unknown; secret?: unknown;
   const r = await withMirrorLock(async () => {
     const s = await loadState();
     const log = new Logger();
+    const v0 = await herCredsView();
+    if (v0.active === slot || !v0.active) await tpCancelAll(s, log, await mirrorConfig().catch(() => null), "her account is changing");
     const changed = await saveHerCreds(slot, keyId, secret, t.account);
     const what = `her ${slotName(slot)} account …${t.account}${t.status && t.status !== "ACTIVE" ? ` (status ${t.status})` : ""}, key …${keyId.slice(-4)}`;
     if (changed) {
@@ -1001,6 +1232,8 @@ export async function switchHerAlpaca(raw: unknown): Promise<{ ok: boolean; erro
     if (v.active === slot) return { ok: true };
     const s = await loadState();
     const log = new Logger();
+    if (!v.slots[slot]) return { ok: false, error: `No keys saved for her ${slotName(slot)} account yet` };
+    await tpCancelAll(s, log, await mirrorConfig().catch(() => null), "her account is changing");
     if (!(await switchHerCreds(slot))) return { ok: false, error: `No keys saved for her ${slotName(slot)} account yet` };
     forgetHer(s);
     await savePending([]);
@@ -1019,6 +1252,7 @@ export async function clearHerAlpacaKeys(raw: unknown): Promise<{ ok: boolean; e
   const r = await withMirrorLock(async () => {
     const s = await loadState();
     const log = new Logger();
+    if ((await herCredsView()).active === slot) await tpCancelAll(s, log, await mirrorConfig().catch(() => null), "her account is changing");
     const changed = await clearHerCreds(slot);
     if (changed) {
       forgetHer(s);
@@ -1060,6 +1294,7 @@ export async function flattenAll(all: boolean): Promise<{ ok: boolean; error?: s
       s.paused = true;
       s.lastStatus = null;
       await savePending([]);
+      await tpCancelAll(s, log, c, "flatten");
       await saveState(s);
       log.add(`FLATTEN by you: paused, then closing ${all ? "every position in the authorized tickers" : "the mirror's positions"} (${universeOf(s).entries.join(", ")})`, "warn");
       const mode = modeOf(s, c) === "dry_run" ? "dry_run" : "auto";
@@ -1204,6 +1439,7 @@ export async function setDirection(next: string, resetLegs: boolean): Promise<{ 
       if (!s.paused) {
         s.paused = true;
         await savePending([]);
+        await tpCancelAll(s, log, await mirrorConfig().catch(() => null), "mirror paused");
         log.add("Paused by you: her account is not watched and nothing is placed (pending approvals dropped)", "warn");
       }
     } else {
@@ -1216,6 +1452,7 @@ export async function setDirection(next: string, resetLegs: boolean): Promise<{ 
       }
       if (dir !== s.direction) {
         await savePending([]);
+        await tpCancelAll(s, log, await mirrorConfig().catch(() => null), `switched to ${dir}`);
         log.add(`Direction ${s.direction} → ${dir}`, "warn");
         s.direction = dir;
       }
@@ -1234,6 +1471,27 @@ export async function setDirection(next: string, resetLegs: boolean): Promise<{ 
 }
 
 /** Extended-hours limit buffer, 0.05–1%. */
+/** "Take-profit at her stop" on or off. Off cancels every take-profit at Schwab. */
+export async function setStopTp(on: unknown): Promise<{ ok: boolean; error?: string }> {
+  if (typeof on !== "boolean") return { ok: false, error: "on must be true or false" };
+  const r = await withMirrorLock(async () => {
+    const s = await loadState();
+    const log = new Logger();
+    s.stopTp = on;
+    if (!on) await tpCancelAll(s, log, await mirrorConfig().catch(() => null), "take-profit at her stop switched off");
+    log.add(
+      on
+        ? `Take-profit at her stop ON: a limit order of mine waits at Schwab at her stop price (invert, regular hours)${s.direction !== "invert" ? ". Only works in invert: you're on copy" : ""}`
+        : "Take-profit at her stop OFF: I exit when she does, at market",
+      "warn",
+    );
+    await saveState(s);
+    await log.flush();
+    return { ok: true };
+  });
+  return "busy" in r ? busyErr : r;
+}
+
 export async function setExtLimit(raw: unknown): Promise<{ ok: boolean; error?: string }> {
   const v = Number(raw);
   if (!Number.isFinite(v) || v < 0.05 || v > 1) return { ok: false, error: "The buffer must be from 0.05% to 1%" };
@@ -1354,6 +1612,9 @@ export interface MirrorView {
   liveSwitch: boolean;
   health: { listener: Health; cron: Health; alpaca: Health; schwab: Health };
   herAlpaca: HerCredsView;
+  /** Take-profit at her stop: the setting and the orders waiting at Schwab. */
+  stopTp: boolean;
+  takeProfits: { symbol: string; side: string; shares: number; filled: number; price: number; dry: boolean; orderId: string | null; at: number }[];
 }
 
 export async function mirrorView(): Promise<MirrorView> {
@@ -1446,6 +1707,8 @@ export async function mirrorView(): Promise<MirrorView> {
   return {
     health: { listener, cron: cronHealth, alpaca: alpacaHealth, schwab: schwabHealth },
     herAlpaca: await herCredsView(),
+    stopTp: !!s.stopTp,
+    takeProfits: Object.values(s.tp ?? {}).map((t) => ({ symbol: t.symbol, side: t.side, shares: t.shares, filled: t.filled, price: t.price, dry: t.dry, orderId: t.id, at: t.at })),
     configError,
     enabled: c?.enabled ?? false,
     mode: c ? modeOf(s, c) : (s.mode ?? "dry_run"),
@@ -1492,6 +1755,8 @@ export interface PtPoint {
 }
 export interface MirrorPnl {
   kind: PnlKind;
+  /** Her account being copied ("Live …1234"): my stats count only trades copied from it. */
+  account: string | null;
   /** Points collected today (P/L per share of each trade), hers and mine. */
   points: { her: PtPoint[]; mine: PtPoint[]; error: string | null };
   mine: { today: number | null; week: number | null; trades: (MirrorTrade & { diff: FillDiff })[]; curve: PnlPoint[]; error: string | null };
@@ -1509,7 +1774,13 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
   }
   const kind: PnlKind = (c ? modeOf(s, c) : (s.mode ?? "dry_run")) === "dry_run" ? "dry" : "live";
   const { date, dayStart, monday } = etBounds();
-  const trades = (await loadTrades()).filter((t) => t.dry === (kind === "dry"));
+  const allKind = (await loadTrades()).filter((t) => t.dry === (kind === "dry"));
+  // Stats are for the account being copied: my trades copied from her other account don't count.
+  const account = c ? herAccountLabel(c) : null;
+  const trades = account ? allKind.filter((t) => tradeAccount(t) === account) : allKind;
+  const ownersOf = (d: string) => dayAccounts(allKind, d, etDate);
+  const todayOwners = ownersOf(date);
+  const wholeDay = !account || (todayOwners.length === 1 && todayOwners[0] === account) || !todayOwners.length;
   const u = universeOf(s);
   const mine: MirrorPnl["mine"] = { today: null, week: null, trades: trades.filter((t) => t.at >= dayStart).map((t) => ({ ...t, diff: fillDiff(t) })), curve: [], error: null };
   let mk: Awaited<ReturnType<typeof marks>> | null = null;
@@ -1519,7 +1790,7 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
     mk = await marks([...u.symbols, ...trades.map((t) => t.symbol)]);
     const { last, prev } = mk;
     mine.today = pnlSince(trades, dayStart, last, prev);
-    if (kind === "live") {
+    if (kind === "live" && wholeDay) {
       // What Schwab says: my real fills and positions. Each mirror trade takes its real fill price; fills the
       // mirror didn't place (by hand) are listed too.
       const syms = [...new Set([...u.symbols, ...trades.map((t) => t.symbol)])];
@@ -1557,9 +1828,10 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
       }
       mine.trades.sort((a, b) => a.at - b.at);
     }
-    const daily = await store().hgetall<number | string>(K.daily(kind));
-    mine.week = Math.round((Object.entries(daily).reduce((sum, [d, v]) => (d >= monday && d < date ? sum + Number(v) : sum), 0) + mine.today) * 100) / 100;
-    mine.curve = (await loadCurve(date)).map((p) => ({ t: p.t, pl: p[kind] }));
+    const [daily, split] = await Promise.all([store().hgetall<number | string>(K.daily(kind)), store().hgetall<number | string>(K.dailySplit(kind))]);
+    const dayPl = (d: string, v: number) => (account ? accountDayPl(ownersOf(d), account, v, () => Number(split?.[`${d}|${account}`] ?? 0)) : v);
+    mine.week = Math.round((Object.entries(daily ?? {}).reduce((sum, [d, v]) => (d >= monday && d < date ? sum + dayPl(d, Number(v)) : sum), 0) + mine.today) * 100) / 100;
+    mine.curve = wholeDay ? (await loadCurve(date)).map((p) => ({ t: p.t, pl: p[kind] })) : [];
     if (mine.curve.length || mine.trades.length) mine.curve.push({ t: Date.now(), pl: mine.today });
   } catch (e) {
     mine.error = isAuthError(e) ? "Schwab login expired: reconnect on the Settings page" : (e as Error).message;
@@ -1632,7 +1904,7 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
   if (her.fills.length) {
     await Promise.all(fillDays(mine.trades, etDate).map((d) => store().hset(K.fillDays, fillDayKey(d), JSON.stringify(d)))).catch(() => undefined);
   }
-  return { kind, mine, her, points };
+  return { kind, account, mine, her, points };
 }
 
 /**
@@ -1655,11 +1927,12 @@ export async function mirrorFillHistory(): Promise<FillDay[]> {
 /** Local testing only (MIRROR_ALPACA_MOCK=1): set the fake Alpaca positions, e.g. "TQQQ:100,SQQQ:-20" (and open orders). */
 export async function setMockPositions(v: string, order?: string, openOrders?: string): Promise<{ ok: boolean; error?: string }> {
   if (process.env.MIRROR_ALPACA_MOCK !== "1") return { ok: false, error: "Not in mock mode" };
-  // Her open orders, e.g. "TQQQ:buy:1040:30" (symbol:side:qty:filled), for the order-in-full test.
+  // Her open orders, e.g. "TQQQ:buy:1040:30" (symbol:side:qty:filled), for the order-in-full test, or a stop:
+  // "TQQQ:sell:100:0:stop:44.50:s1" (…:type:stop price:id).
   if (openOrders !== undefined)
     await store().set("mirror:mock:orders", openOrders.split(",").filter(Boolean).map((x, i) => {
-      const [symbol, side, qty, filled] = x.split(":");
-      return { id: order ? `${order}-${symbol}` : `oo${i}`, symbol, side, qty, filled_qty: filled };
+      const [symbol, side, qty, filled, type, stop, id] = x.split(":");
+      return { id: id || (order ? `${order}-${symbol}` : `oo${i}`), symbol, side, qty, filled_qty: filled, type: type || "market", stop_price: stop || null };
     }));
   // Also record the change as her fills (price a little off the mock quote), like Alpaca would.
   const parse = (x: string | null) => Object.fromEntries(String(x ?? "").split(",").filter(Boolean).map((p) => [p.split(":")[0], Number(p.split(":")[1])]));

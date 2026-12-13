@@ -133,6 +133,11 @@ function connect() {
       log(`her ${ev}: ${o.side} ${msg.data?.qty ?? o.filled_qty} ${o.symbol} @ ${msg.data?.price ?? o.filled_avg_price}`);
       void trigger(`${o.symbol} ${ev}`);
     }
+    // Her stop placed, moved or cancelled: the dashboard moves my take-profit to match (when that's switched on).
+    else if (["new", "replaced", "canceled", "expired"].includes(ev) && /stop/.test(String(o.type ?? o.order_type ?? "")) && SYMBOLS.has(o.symbol)) {
+      log(`her stop ${ev}: ${o.side} ${o.qty} ${o.symbol} stop ${o.stop_price}`);
+      void trigger(`${o.symbol} stop ${ev}`);
+    }
   });
   sock.on("close", (code) => {
     clearInterval(ping);

@@ -582,7 +582,60 @@ export interface HerOpenOrder {
   side: string;
   qty: number;
   filled: number;
+  /** Alpaca order type (market, limit, stop, stop_limit, trailing_stop) and, for stops, the trigger price now. */
+  type?: string;
+  stop?: number | null;
 }
+
+const STOP_TYPES = new Set(["stop", "stop_limit", "trailing_stop"]);
+
+/** A take-profit limit of mine that should be waiting at Schwab: at her protective stop's price, closing my side. */
+export interface TpWant {
+  symbol: string;
+  leg: LegKey;
+  side: "BUY_TO_COVER" | "SELL";
+  price: number;
+  shares: number;
+  /** Her stop order it follows. */
+  stopId: string;
+}
+
+/**
+ * Take-profits to keep at Schwab (invert only): for each position of hers with a protective stop (a sell stop under
+ * her long, a buy stop over her short; usually the stop half of her OCO), a limit order closing the mirror's
+ * opposite position at the same price. Her stop is my take-profit. With several stops, the nearest one (it
+ * triggers first), sized by its share of her position; the next one follows once it has filled. `hold` = legs a
+ * take-profit already closed while she stayed in: none for those.
+ */
+export function wantTakeProfits(her: Positions, orders: HerOpenOrder[], legs: Legs, dir: Direction, u: Universe, hold: Record<string, unknown> = {}): Record<string, TpWant> {
+  const out: Record<string, TpWant> = {};
+  if (dir !== "invert") return out;
+  for (const sym of u.symbols) {
+    const pos = her[sym] ?? 0;
+    if (!pos) continue;
+    const leg: LegKey = `${sym}${pos > 0 ? "+" : "-"}`;
+    const held = legs[leg] ?? 0;
+    if (!(held > 0) || leg in hold) continue;
+    const exitSide = pos > 0 ? "sell" : "buy";
+    const stops = orders.filter((o) => o.symbol.toUpperCase() === sym && o.side.toLowerCase() === exitSide && STOP_TYPES.has(String(o.type ?? "").toLowerCase()) && (o.stop ?? 0) > 0 && o.qty - o.filled > 0);
+    if (!stops.length) continue;
+    const near = stops.reduce((a, b) => ((pos > 0 ? (b.stop ?? 0) > (a.stop ?? 0) : (b.stop ?? 0) < (a.stop ?? 0)) ? b : a));
+    const left = near.qty - near.filled;
+    const shares = left >= Math.abs(pos) ? held : Math.floor((held * left) / Math.abs(pos));
+    if (!(shares > 0)) continue;
+    const t = legTarget(leg, dir, u);
+    out[sym] = { symbol: t.symbol, leg, side: t.short ? "BUY_TO_COVER" : "SELL", price: Math.round((near.stop ?? 0) * 100) / 100, shares, stopId: near.id };
+  }
+  return out;
+}
+
+/** The Schwab order for a take-profit: a day limit order in the regular session. */
+export function takeProfitOrder(w: Pick<TpWant, "symbol" | "side" | "price" | "shares">) {
+  return { orderType: "LIMIT", session: "NORMAL", duration: "DAY", orderStrategyType: "SINGLE", price: w.price.toFixed(2), orderLegCollection: [{ instruction: w.side, quantity: w.shares, instrument: { symbol: w.symbol, assetType: "EQUITY" } }] };
+}
+
+/** Her exit fill at (about) her stop's price: then my take-profit gets its second to fill before I go to market. */
+export const nearStop = (fillPx: number | null | undefined, stop: number) => !!fillPx && stop > 0 && Math.abs(fillPx - stop) / stop <= 0.003;
 
 /**
  * Her positions counting each order that has started filling as if it had filled completely: a 1,040-share order
@@ -670,6 +723,34 @@ export interface FillDay {
   maxDelaySec: number | null;
   /** Some trades' cost estimated (opposite ETF). */
   estimated: boolean;
+}
+
+/** Which of her accounts a trade was copied from. */
+export const tradeAccount = (t: Pick<MirrorTrade, "herAccount">) => t.herAccount ?? OLD_HER_ACCOUNT;
+
+/**
+ * Which of her accounts my P/L on `date` belongs to: the accounts of that day's mirror trades, plus the account
+ * whose shares were still held coming into the day (the last earlier trade in a ticker still open). `trades`
+ * is one kind (live or dry run); `dateOf` gives a trade's ET date.
+ */
+export function dayAccounts(trades: MirrorTrade[], date: string, dateOf: (at: number) => string): string[] {
+  const out = new Set<string>();
+  for (const sym of [...new Set(trades.map((t) => t.symbol))]) {
+    const before = trades.filter((t) => t.symbol === sym && dateOf(t.at) < date).sort((a, b) => a.at - b.at);
+    const held = before.reduce((n, t) => n + (t.side === "BUY" ? t.shares : -t.shares), 0);
+    if (held !== 0) out.add(tradeAccount(before[before.length - 1]));
+  }
+  for (const t of trades) if (dateOf(t.at) === date) out.add(tradeAccount(t));
+  return [...out];
+}
+
+/**
+ * My P/L for one day counted for `account` only: all of `whole` when the day was all that account's, nothing when
+ * none of it was, and `split()` (that account's trades on their own) when the day mixed accounts.
+ */
+export function accountDayPl(owners: string[], account: string, whole: number, split: () => number): number {
+  if (!owners.includes(account)) return 0;
+  return owners.length === 1 ? whole : split();
 }
 
 export const fillDayKey = (d: Pick<FillDay, "date" | "account" | "dry">) => `${d.date}|${d.account}|${d.dry ? "dry" : "live"}`;

@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { requireKv } from "@/lib/apiGuard";
-import { approvePending, clearHerAlpacaKeys, rejectPending, setHerAlpacaKeys, switchHerAlpaca, flattenAll, setCaps, setCutoff, setDirection, setExtLimit, setLegShares, setTickers, setMirrorMode, setMockPositions, setSizing } from "@/lib/mirror/engine";
+import { approvePending, clearHerAlpacaKeys, rejectPending, setHerAlpacaKeys, switchHerAlpaca, flattenAll, setCaps, setCutoff, setDirection, setExtLimit, setLegShares, setTickers, setMirrorMode, setStopTp, setMockPositions, setSizing } from "@/lib/mirror/engine";
 
 export const dynamic = "force-dynamic";
 
@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 export async function POST(req: NextRequest) {
   const missing = requireKv();
   if (missing) return missing;
-  const b = (await req.json().catch(() => null)) as { action?: string; mode?: string; id?: string; legs?: Record<string, unknown>; positions?: string; direction?: string; resetLegs?: boolean; sizing?: { mode?: string; shares?: unknown; multiplier?: unknown } | null; pct?: unknown; all?: boolean; tickers?: unknown; cutoff?: unknown; order?: string; position?: unknown; openOrders?: unknown; keyId?: unknown; secret?: unknown; live?: unknown; slot?: unknown } | null;
+  const b = (await req.json().catch(() => null)) as { action?: string; mode?: string; id?: string; legs?: Record<string, unknown>; positions?: string; direction?: string; resetLegs?: boolean; sizing?: { mode?: string; shares?: unknown; multiplier?: unknown } | null; pct?: unknown; all?: boolean; tickers?: unknown; cutoff?: unknown; order?: string; position?: unknown; openOrders?: unknown; keyId?: unknown; secret?: unknown; live?: unknown; slot?: unknown; on?: unknown } | null;
   if (!b?.action) return NextResponse.json({ ok: false, error: "Missing action" }, { status: 400 });
   const r =
     b.action === "mode"
@@ -35,6 +35,8 @@ export async function POST(req: NextRequest) {
                   ? await setExtLimit(b.pct)
                   : b.action === "alpacaKeys"
                     ? await setHerAlpacaKeys({ keyId: b.keyId, secret: b.secret, live: b.live })
+                    : b.action === "stopTp"
+                    ? await setStopTp(b.on)
                     : b.action === "alpacaKeysClear"
                       ? await clearHerAlpacaKeys(b.slot)
                       : b.action === "alpacaUse"
