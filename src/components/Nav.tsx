@@ -5,11 +5,11 @@ import { usePathname } from "next/navigation";
 
 const LINKS = [
   { href: "/", label: "Live", icon: "◉" },
-  { href: "/today", label: "Today", icon: "☰" },
   { href: "/stats", label: "Stats", icon: "▤" },
   { href: "/pnl", label: "PNL", icon: "▲" },
   { href: "/scorecard", label: "Scorecard", icon: "◎" },
   { href: "/stocks", label: "Stocks", icon: "$" },
+  { href: "/bbook", label: "Bbook", icon: "⇄" },
   { href: "/settings", label: "Settings", icon: "⚙" },
 ];
 
