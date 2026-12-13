@@ -43,7 +43,7 @@ export async function mirrorConfig(): Promise<MirrorConfig> {
     throw new MirrorConfigError((e as Error).message);
   }
   const missing = (saved ? ["CRON_SECRET"] : ["ALPACA_KEY_ID", "ALPACA_SECRET_KEY", "CRON_SECRET"]).filter((k) => !process.env[k]);
-  if (missing.length) throw new MirrorConfigError(`Missing ${saved ? "env var" : "her Alpaca keys (enter them under Her Alpaca account) or env var"}${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}`);
+  if (missing.length) throw new MirrorConfigError(`Missing ${saved ? "env var" : "A-book Alpaca keys (enter them under A-book Alpaca account) or env var"}${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}`);
   const sizingRaw = (process.env.MIRROR_SIZING || "shares").trim();
   if (!["shares", "multiplier", "match", "fixed_dollars"].includes(sizingRaw)) throw new MirrorConfigError(`MIRROR_SIZING must be shares, multiplier, match or fixed_dollars (got "${sizingRaw}")`);
   const modeRaw = (process.env.MIRROR_MODE || "dry_run").trim();

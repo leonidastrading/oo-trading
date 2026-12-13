@@ -68,7 +68,7 @@ export function MirrorPnlCard() {
 
   return (
     <div className="space-y-3">
-      {d.account && <div className="text-xs text-muted">Stats for her {d.account} account: my side counts only trades copied from it.</div>}
+      {d.account && <div className="text-xs text-muted">Stats for the A-book {d.account} account: my side counts only trades copied from it.</div>}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <Tile label="Her today" v={d.her.today} note="her whole Alpaca account" />
         <Tile label="Her this week" v={d.her.week} note="since Monday" />
@@ -79,9 +79,9 @@ export function MirrorPnlCard() {
         <Tile label="Her tickers today" v={d.her.symbolsToday} note="just the mirrored tickers" />
         <Tile label="Difference today" v={diff(d.mine.today, d.her.symbolsToday)} note="me − her, mirrored tickers" />
         <Tile label="Difference this week" v={diff(d.mine.week, d.her.week)} note="me − her whole account" />
-        <Tile label="Slippage today" v={anyLag ? Math.round(lagTotal * 100) / 100 : null} cost note={`my fill prices vs hers × my shares${anyEstimated ? " (≈ partly estimated)" : ""}; − = I got a better price`} />
+        <Tile label="Slippage today" v={anyLag ? Math.round(lagTotal * 100) / 100 : null} cost note={`my fill prices vs A-book's × my shares${anyEstimated ? " (≈ partly estimated)" : ""}; − = I got a better price`} />
       </div>
-      {d.her.error && <div className="text-xs text-loss">Her P/L: {d.her.error}</div>}
+      {d.her.error && <div className="text-xs text-loss">A-book P/L: {d.her.error}</div>}
       {d.mine.error && <div className="text-xs text-loss">My P/L: {d.mine.error}</div>}
       {hasChart ? (
         <div className="h-64 w-full">
@@ -114,7 +114,7 @@ export function MirrorPnlCard() {
           <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
             <span className="font-semibold text-ink-2">Points today (P/L per share)</span>
             <span>
-              <span className="text-muted">her </span>
+              <span className="text-muted">the A-book </span>
               <span className={plClass(lastPts(herPts) ?? 0)}>{lastPts(herPts) === null ? "—" : pts(lastPts(herPts)!)}</span>
               <span className="text-muted"> · me </span>
               <span className={plClass(lastPts(myPts) ?? 0)}>{lastPts(myPts) === null ? "—" : pts(lastPts(myPts)!)}</span>
@@ -140,22 +140,22 @@ export function MirrorPnlCard() {
             </ResponsiveContainer>
           </div>
           <div className="text-xs text-muted">
-            Each trade&apos;s P/L ÷ its size (the most shares held in it), added up through the day, so her 1,040 shares and my 1 compare
+            Each trade&apos;s P/L ÷ its size (the most shares held in it), added up through the day, so A-book 1,040 shares and my 1 compare
             directly. Marked with 1-minute closes{d.points?.error ? ` (${d.points.error})` : ""}.
           </div>
         </div>
       )}
       {d.mine.trades.length > 0 && (
         <div className="overflow-x-auto">
-          <div className="mb-1 text-xs font-semibold text-ink-2">Fills: hers vs mine</div>
+          <div className="mb-1 text-xs font-semibold text-ink-2">Fills: A-book&apos;s vs mine</div>
           <table className="w-full text-xs">
             <thead className="text-left text-muted">
               <tr>
-                <th className="py-1 pr-2 font-normal">Her fill</th>
+                <th className="py-1 pr-2 font-normal">A-book fill</th>
                 <th className="py-1 pr-2 font-normal">My order</th>
                 <th className="py-1 pr-2 text-right font-normal">Delay</th>
-                <th className="py-1 pr-2 text-right font-normal">Her ETF moved</th>
-                <th className="py-1 pr-2 text-right font-normal">Mine − hers</th>
+                <th className="py-1 pr-2 text-right font-normal">A-book ETF moved</th>
+                <th className="py-1 pr-2 text-right font-normal">Mine − A-book&apos;s</th>
                 <th className="py-1 text-right font-normal">Slippage</th>
               </tr>
             </thead>
@@ -185,14 +185,14 @@ export function MirrorPnlCard() {
             </tbody>
           </table>
           <div className="mt-1 text-xs text-muted">
-            My actual Schwab fill price vs her fill price, × my shares; + = it cost me (I bought higher or sold lower than she
-            traded), − = I got a better price. Trades from before the switch to her exact ticker (&ldquo;other ETF&rdquo;) are estimated.
+            My actual Schwab fill price vs A-book fill price, × my shares; + = it cost me (I bought higher or sold lower than the A-book
+            traded), − = I got a better price. Trades from before the switch to A-book exact ticker (&ldquo;other ETF&rdquo;) are estimated.
           </div>
         </div>
       )}
       <div className="grid gap-3 sm:grid-cols-2 text-xs">
         <div>
-          <div className="mb-1 font-semibold text-ink-2">Her trades today ({herMarks.length})</div>
+          <div className="mb-1 font-semibold text-ink-2">A-book trades today ({herMarks.length})</div>
           {herMarks.length ? (
             <ul className="space-y-0.5">
               {herMarks.map((m, i) => (

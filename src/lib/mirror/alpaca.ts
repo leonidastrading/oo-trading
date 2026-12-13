@@ -21,7 +21,7 @@ async function alpacaGet<T>(c: MirrorConfig, path: string): Promise<T> {
     cache: "no-store",
     signal: AbortSignal.timeout(10_000),
   });
-  if (!res.ok) throw new Error(`Alpaca ${res.status} on ${path.split("?")[0]}${res.status === 401 || res.status === 403 ? ` (check her ${c.alpacaLive ? "live" : "paper"} Alpaca keys)` : ""}`);
+  if (!res.ok) throw new Error(`Alpaca ${res.status} on ${path.split("?")[0]}${res.status === 401 || res.status === 403 ? ` (check A-book ${c.alpacaLive ? "live" : "paper"} Alpaca keys)` : ""}`);
   return (await res.json()) as T;
 }
 

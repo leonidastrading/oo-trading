@@ -145,7 +145,7 @@ export function diffPositions(prev: Positions | null, now: Positions, legs: Legs
       const leg = `${s}${dir}`;
       const { symbol, short } = legTarget(leg, direction, u);
       const what = dir === "+" ? "long" : "short";
-      const why = `her ${what} ${s} ${was} → ${is}`;
+      const why = `A-book ${what} ${s} ${was} → ${is}`;
       if (is > was) {
         buys.push({ leg, side: short ? "SELL_SHORT" : "BUY", open: true, short, symbol, shares: null, herShares: is - was, herSymbol: s, why, was, is });
       } else {
@@ -175,7 +175,7 @@ export function strandedLegs(now: Positions, legs: Legs, direction: Direction, u
       const held = legs[leg] ?? 0;
       if (!(held > 0) || (dir === "+" ? n > 0 : n < 0)) continue;
       const { symbol, short } = legTarget(leg, direction, u);
-      out.push({ leg, side: short ? "BUY_TO_COVER" : "SELL", open: false, short, symbol, shares: held, herShares: 0, herSymbol: s, why: `her ${dir === "+" ? "long" : "short"} ${s} is closed: closing what's left` });
+      out.push({ leg, side: short ? "BUY_TO_COVER" : "SELL", open: false, short, symbol, shares: held, herShares: 0, herSymbol: s, why: `A-book ${dir === "+" ? "long" : "short"} ${s} is closed: closing what's left` });
     }
   }
   return out;
@@ -525,7 +525,7 @@ export function sizeBuy(
   if (c.mode === "shares") shares = Math.floor(c.shares) * adds;
   else if (c.mode === "multiplier") shares = per.multShares ?? Math.floor(herShares * c.multiplier + 1e-9);
   else if (c.mode === "match") {
-    if (!herPrice || !(herPrice > 0)) return { shares: 0, why: "no fill price of hers to match" };
+    if (!herPrice || !(herPrice > 0)) return { shares: 0, why: "no fill price of the A-book's to match" };
     shares = Math.floor((herShares * herPrice * c.ratio) / ask);
   } else shares = Math.floor(c.fixedDollars / ask) * adds;
   const notes: string[] = [];
@@ -910,6 +910,22 @@ export function parseHHMM(v: string): number | null {
 export function pastCutoff(now: number, cutoff: string | null): boolean {
   const c = cutoff ? parseHHMM(cutoff) : null;
   return c !== null && etParts(now).minutesOfDay >= c;
+}
+
+/** Entry window (ET, 24h "HH:MM"): new positions and adds only from `from` up to `to`. */
+export interface EntryWindow {
+  from: string;
+  to: string;
+}
+
+/** True when an entry window is set and `now` is outside it (closes still follow her; only opens wait). */
+export function outsideEntryWindow(now: number, w: EntryWindow | null | undefined): boolean {
+  if (!w) return false;
+  const f = parseHHMM(w.from);
+  const t = parseHHMM(w.to);
+  if (f === null || t === null) return false;
+  const m = etParts(now).minutesOfDay;
+  return m < f || m >= t;
 }
 
 // ---- Her orders: one "add" per order, not per partial fill ----

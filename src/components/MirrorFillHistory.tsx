@@ -46,7 +46,7 @@ export function MirrorFillHistory() {
   return (
     <section className="card space-y-3 p-4">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-semibold">Fills by day: hers vs mine</h2>
+        <h2 className="text-base font-semibold">Fills by day: A-book&apos;s vs mine</h2>
         <div className="ml-auto flex overflow-hidden rounded-lg border border-border text-xs">
           {(["live", "dry", "all"] as const).map((k) => (
             <button key={k} onClick={() => setKind(k)} className={`px-2.5 py-1 ${kind === k ? "bg-accent text-page" : "text-ink-2"}`}>
@@ -86,9 +86,9 @@ export function MirrorFillHistory() {
                   {kind === "all" && <th className="py-1 pr-2 font-normal">Mode</th>}
                   <th className="py-1 pr-2 text-right font-normal">Trades</th>
                   <th className="py-1 pr-2 text-right font-normal">My shares</th>
-                  <th className="py-1 pr-2 text-right font-normal" title="half my trades went out faster than this after her fill">Median delay</th>
+                  <th className="py-1 pr-2 text-right font-normal" title="half my trades went out faster than this after A-book fill">Median delay</th>
                   <th className="py-1 pr-2 text-right font-normal">Max delay</th>
-                  <th className="py-1 pr-2 text-right font-normal">Mine − hers /sh</th>
+                  <th className="py-1 pr-2 text-right font-normal">Mine − A-book&apos;s /sh</th>
                   <th className="py-1 pr-2 text-right font-normal">Worst trade</th>
                   <th className="py-1 text-right font-normal">Slippage</th>
                 </tr>
@@ -101,7 +101,7 @@ export function MirrorFillHistory() {
                     {kind === "all" && <td className="py-1 pr-2 text-muted">{d.dry ? "dry run" : "live"}</td>}
                     <td className="py-1 pr-2 text-right">
                       {d.trades}
-                      {d.matched < d.trades && <span className="text-muted" title="trades without her fill price (corrections, or her fill not found): not in the slippage"> ({d.matched} matched)</span>}
+                      {d.matched < d.trades && <span className="text-muted" title="trades without A-book fill price (corrections, or A-book fill not found): not in the slippage"> ({d.matched} matched)</span>}
                       {!!d.catchUps && <span className="text-muted" title="catch-up trades by the minute check: not timed"> · {d.catchUps} catch-up</span>}
                     </td>
                     <td className="py-1 pr-2 text-right">{d.shares.toLocaleString("en-US")}</td>
@@ -118,10 +118,10 @@ export function MirrorFillHistory() {
             </table>
           </div>
           <div className="text-xs text-muted">
-            Each of my fills vs the fill of hers that triggered it: my price − hers × my shares, added up per day. + = it cost me
-            (I bought higher or sold lower than she did), − = I got a better price. Delay = her fill to my order, for trades answering a fill of hers; catch-ups (the minute check fixing a
+            Each of my fills vs the fill of the A-book&apos;s that triggered it: my price − A-book&apos;s × my shares, added up per day. + = it cost me
+            (I bought higher or sold lower than the A-book did), − = I got a better price. Delay = A-book fill to my order, for trades answering a fill of the A-book&apos;s; catch-ups (the minute check fixing a
             position) aren&rsquo;t timed. &ldquo;Copied
-            from&rdquo; is her Alpaca account (the A-book) at the time; trades from before accounts were recorded were all her paper
+            from&rdquo; is the A-book Alpaca account at the time; trades from before accounts were recorded were all the A-book paper
             account. ≈ = partly estimated (trades in the opposite ETF).
           </div>
         </>

@@ -17,6 +17,9 @@ async function act(body: Record<string, unknown>) {
   return (await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }))) as { ok: boolean; error?: string };
 }
 
+/** "09:30" -> "9:30 AM". */
+const hm12 = (x: string) => new Date(`2000-01-01T${x}:00`).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+
 /** Inverse mirror dashboard: refreshes every 15 seconds; works on a phone. */
 export function MirrorPanel() {
   const [v, setV] = useState<MirrorView | null>(null);
@@ -27,6 +30,7 @@ export function MirrorPanel() {
   const [sizeDraft, setSizeDraft] = useState<{ mode: "one" | "shares" | "multiplier" | "env"; shares: string; multiplier: string } | null>(null);
   const [newTicker, setNewTicker] = useState("");
   const [cutoffDraft, setCutoffDraft] = useState<string | null>(null);
+  const [windowDraft, setWindowDraft] = useState<{ from: string; to: string } | null>(null);
   const [capDraft, setCapDraft] = useState<{ order: string; position: string } | null>(null);
   const [flattenEverything, setFlattenEverything] = useState(false);
   const [showSettings, setShowSettings] = usePref<boolean>("stocks.mirror.showSettings", true, (x) => typeof x === "boolean");
@@ -58,8 +62,8 @@ export function MirrorPanel() {
   };
   const setDirection = async (direction: "invert" | "copy" | "paused") => {
     if (!v) return;
-    if (direction === "copy" && !confirm("Copy her trades: her long X → I buy X; her short X → I short X. Switch to Copy?")) return;
-    if (direction === "invert" && v.direction !== "invert" && !confirm("Invert her trades: her long X → I short X; her short X → I buy X. Switch to Invert?")) return;
+    if (direction === "copy" && !confirm("Copy A-book trades: A-book long X → I buy X; A-book short X → I short X. Switch to Copy?")) return;
+    if (direction === "invert" && v.direction !== "invert" && !confirm("Invert A-book trades: A-book long X → I short X; A-book short X → I buy X. Switch to Invert?")) return;
     setBusy(true);
     setMsg(null);
     let r = (await act({ action: "direction", direction })) as { ok: boolean; error?: string; legsOpen?: boolean };
@@ -68,7 +72,7 @@ export function MirrorPanel() {
         r = await act({ action: "direction", direction, resetLegs: true });
       } else r = { ok: false, error: "Not switched" };
     }
-    setMsg(r.ok ? (direction === "paused" ? "Paused: nothing is watched or placed" : `Now: ${direction} her trades`) : (r.error ?? "Failed"));
+    setMsg(r.ok ? (direction === "paused" ? "Paused: nothing is watched or placed" : `Now: ${direction} A-book trades`) : (r.error ?? "Failed"));
     setBusy(false);
     void load();
   };
@@ -93,7 +97,7 @@ export function MirrorPanel() {
   };
   const saveTickers = (list: string[], done: string) => void run({ action: "tickers", tickers: list }, done);
   const setMode = (mode: string) => {
-    if (mode === "auto" && !confirm("Auto places REAL orders in your Schwab account as soon as she trades. Switch to Auto?")) return;
+    if (mode === "auto" && !confirm("Auto places REAL orders in your Schwab account as soon as the A-book trades. Switch to Auto?")) return;
     if (mode === "approve" && !confirm("Approve mode queues REAL orders for you to approve. Switch to Approve?")) return;
     void run({ action: "mode", mode }, `Mode: ${MODE_LABEL[mode]}`);
   };
@@ -101,7 +105,7 @@ export function MirrorPanel() {
     <section className="card space-y-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-bold text-accent">
-          Mirror her trades{v ? ` (${v.tickers.join(", ")})` : ""}
+          Mirror A-book trades{v ? ` (${v.tickers.join(", ")})` : ""}
           <button type="button" onClick={() => setCollapsed(!collapsed)} className="ml-2 rounded-md border border-border px-2 py-0.5 align-middle text-xs font-normal text-ink-2">
             {collapsed ? "▸ Show" : "▾ Hide"}
           </button>
@@ -134,9 +138,22 @@ export function MirrorPanel() {
                 );
               })()}
 
-              {v.paused && <div className="rounded-lg border border-warn/60 bg-warn/10 p-2 text-sm text-warn">Paused: not watching her account and not placing orders. The Railway listener disconnects within a minute.</div>}
+              <div className="flex flex-wrap items-center gap-1.5 text-sm">
+                <span className="text-xs text-ink-2">Copying:</span>
+                <b className={v.herAlpaca?.live ? "text-loss" : ""}>
+                  A-book {v.herAlpaca?.source === "none" || !v.herAlpaca ? "(no keys)" : `${v.herAlpaca.live ? "LIVE" : "Paper"}${v.herAlpaca.account ? ` …${v.herAlpaca.account}` : ""}`}
+                </b>
+                <span className="text-muted">→</span>
+                <b>
+                  my Schwab {v.schwabAccount ? `••${v.schwabAccount.last4}` : "(not found)"}
+                </b>
+                {v.schwabAccount && (v.schwabAccount.nickname || v.schwabAccount.type) && (
+                  <span className="text-xs text-muted">{[v.schwabAccount.nickname, v.schwabAccount.type?.toLowerCase()].filter(Boolean).join(" · ")}</span>
+                )}
+              </div>
+              {v.paused && <div className="rounded-lg border border-warn/60 bg-warn/10 p-2 text-sm text-warn">Paused: not watching the A-book account and not placing orders. The Railway listener disconnects within a minute.</div>}
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-ink-2">Her trades:</span>
+                <span className="text-xs text-ink-2">A-book trades:</span>
                 {(
                   [
                     ["invert", "Invert"],
@@ -173,7 +190,7 @@ export function MirrorPanel() {
                   <span className="font-semibold text-ink-2">{showSettings ? "▾" : "▸"} ⚙ Settings</span>
                   {!showSettings && (
                     <span className="text-xs text-muted">
-                      {v.tickers.join(", ")} · {v.sizing} · {v.caps} · cutoff {v.cutoff ?? "none"} · extended hours ±{v.extLimitPct}%
+                      {v.tickers.join(", ")} · {v.sizing} · {v.caps} · entries {v.entryWindow ? `${v.entryWindow.from}–${v.entryWindow.to}` : "any time"} · cutoff {v.cutoff ?? "none"} · extended hours ±{v.extLimitPct}%
                     </span>
                   )}
                 </button>
@@ -218,7 +235,38 @@ export function MirrorPanel() {
                 >
                   Add
                 </button>
-                <span className="text-xs text-muted">the mirror always trades her exact ticker</span>
+                <span className="text-xs text-muted">the mirror always trades the A-book&apos;s exact ticker</span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-ink-2">Entry window (ET):</span>
+                {windowDraft !== null ? (
+                  <>
+                    <input type="time" className={`${inputCls} w-32`} value={windowDraft.from} onChange={(e) => setWindowDraft({ ...windowDraft, from: e.target.value })} />
+                    <span className="text-xs text-muted">to</span>
+                    <input type="time" className={`${inputCls} w-32`} value={windowDraft.to} onChange={(e) => setWindowDraft({ ...windowDraft, to: e.target.value })} />
+                    <button disabled={busy || !windowDraft.from || !windowDraft.to} className="rounded-lg bg-accent px-2 py-1 text-xs font-semibold text-page" onClick={() => void run({ action: "entryWindow", window: windowDraft }, "Entry window saved").then(() => setWindowDraft(null))}>
+                      Save
+                    </button>
+                    <button className="rounded-lg border border-border px-2 py-1 text-xs" onClick={() => setWindowDraft(null)}>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <b className="text-sm">{v.entryWindow ? `${hm12(v.entryWindow.from)} – ${hm12(v.entryWindow.to)}` : "any time"}</b>
+                    {v.entryWindow && v.entryClosed && <span className="text-xs text-warn">outside now: not opening</span>}
+                    <button className="text-xs text-accent underline" onClick={() => setWindowDraft(v.entryWindow ?? { from: "09:30", to: "11:00" })}>
+                      {v.entryWindow ? "Change" : "Set"}
+                    </button>
+                    {v.entryWindow && (
+                      <button disabled={busy} className="text-xs text-muted underline" onClick={() => void run({ action: "entryWindow", window: null }, "Entry window removed")}>
+                        Remove
+                      </button>
+                    )}
+                    <span className="text-xs text-muted">open and add only in this window; outside it exits still follow the A-book</span>
+                  </>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -235,7 +283,7 @@ export function MirrorPanel() {
                   </>
                 ) : (
                   <>
-                    <b className="text-sm">{v.cutoff ? new Date(`2000-01-01T${v.cutoff}:00`).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : "none"}</b>
+                    <b className="text-sm">{v.cutoff ? hm12(v.cutoff) : "none"}</b>
                     {v.cutoffActive && <span className="text-xs text-warn">passed today: positions closed, nothing new until tomorrow</span>}
                     <button className="text-xs text-accent underline" onClick={() => setCutoffDraft(v.cutoff ?? "15:45")}>
                       {v.cutoff ? "Change" : "Set"}
@@ -258,7 +306,7 @@ export function MirrorPanel() {
                       [
                         ["one", "1 share"],
                         ["shares", "shares"],
-                        ["multiplier", "× her shares"],
+                        ["multiplier", "× A-book shares"],
                         ["env", "env default"],
                       ] as const
                     ).map(([k, label]) => (
@@ -296,7 +344,7 @@ export function MirrorPanel() {
                     >
                       Change
                     </button>
-                    <span className="text-xs text-muted">example at 1 share: she opens 1,040 → you 1. She adds 1,040 → you add 1. She closes half → you close half (rounded). She closes all → you close all.</span>
+                    <span className="text-xs text-muted">example at 1 share: the A-book opens 1,040 → you 1. The A-book adds 1,040 → you add 1. The A-book closes half → you close half (rounded). The A-book closes all → you close all.</span>
                   </>
                 )}
               </div>
@@ -427,23 +475,23 @@ export function MirrorPanel() {
                 };
                 return (
                   <div className="overflow-x-auto rounded-lg bg-surface-2 p-2">
-                    {v.herError && <div className="text-xs text-loss">Her account: {v.herError}</div>}
+                    {v.herError && <div className="text-xs text-loss">A-book account: {v.herError}</div>}
                     {v.mineError && <div className="text-xs text-loss">My Schwab: {v.mineError}</div>}
                     <table className="w-full text-sm">
                       <thead className="text-left text-xs text-muted">
                         <tr>
                           <th className="py-1 pr-2 font-normal">Ticker</th>
-                          <th className="py-1 pr-2 font-normal">Her account</th>
+                          <th className="py-1 pr-2 font-normal">A-book account</th>
                           <th className="py-1 pr-2 font-normal">My Schwab</th>
                           {legDraft ? (
                             <>
-                              <th className="py-1 pr-2 text-right font-normal" title="what the mirror holds against her long position">Mirror vs her long</th>
-                              <th className="py-1 pr-2 text-right font-normal" title="what the mirror holds against her short position">Mirror vs her short</th>
+                              <th className="py-1 pr-2 text-right font-normal" title="what the mirror holds against A-book long position">Mirror vs A-book long</th>
+                              <th className="py-1 pr-2 text-right font-normal" title="what the mirror holds against A-book short position">Mirror vs A-book short</th>
                             </>
                           ) : (
                             <>
-                              <th className="py-1 pr-2 text-right font-normal" title="her round trips today: flat → position → flat (a flip counts as one closing and one opening)">Her trades today</th>
-                              <th className="py-1 pr-2 text-right font-normal" title="share of her round trips today that made money">Her accuracy</th>
+                              <th className="py-1 pr-2 text-right font-normal" title="A-book round trips today: flat → position → flat (a flip counts as one closing and one opening)">A-book trades today</th>
+                              <th className="py-1 pr-2 text-right font-normal" title="share of A-book round trips today that made money">A-book accuracy</th>
                             </>
                           )}
                         </tr>
@@ -539,8 +587,8 @@ export function MirrorPanel() {
                 </ul>
               </details>
               <p className="text-xs text-muted">
-                {v.direction === "invert" ? "Invert: when she's long SQQQ, I'm short SQQQ; when she's short TQQQ, I'm long TQQQ." : "Copy: I hold the same side she does, in the same ticker."} When she reduces, the mirror
-                closes the same fraction: never more than Schwab shows, and never shares I opened myself. Orders go out within seconds of her fill through the Railway listener; a check every minute is the
+                {v.direction === "invert" ? "Invert: when the A-book is long SQQQ, I'm short SQQQ; when the A-book is short TQQQ, I'm long TQQQ." : "Copy: I hold the same side the A-book does, in the same ticker."} When the A-book reduces, the mirror
+                closes the same fraction: never more than Schwab shows, and never shares I opened myself. Orders go out within seconds of an A-book fill through the Railway listener; a check every minute is the
                 backup.
               </p>
             </>
@@ -579,7 +627,7 @@ function HerAlpacaKeys({ v, busy, run }: { v: MirrorView; busy: boolean; run: (b
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-ink-2">Her Alpaca accounts:</span>
+        <span className="text-xs text-ink-2">A-book Alpaca accounts:</span>
         <span className="text-xs text-muted">
           copying{" "}
           <b className={k.live ? "text-loss" : "text-ink"}>
@@ -600,8 +648,8 @@ function HerAlpacaKeys({ v, busy, run }: { v: MirrorView; busy: boolean; run: (b
               onSubmit={(e) => {
                 e.preventDefault();
                 const switches = copying || !k.active;
-                if (switches && !confirm(`${heldNote}Saving these keys changes the account copied: the mirror pauses, and her ${name(live)} positions when you resume are the baseline. Save?`)) return;
-                void run({ action: "alpacaKeys", keyId: draft.keyId, secret: draft.secret, live }, `Saved: her ${name(live)} keys work${switches ? ". Mirror paused, resume when ready" : ""}`).then(() => setDraft(null));
+                if (switches && !confirm(`${heldNote}Saving these keys changes the account copied: the mirror pauses, and A-book ${name(live)} positions when you resume are the baseline. Save?`)) return;
+                void run({ action: "alpacaKeys", keyId: draft.keyId, secret: draft.secret, live }, `Saved: A-book ${name(live)} keys work${switches ? ". Mirror paused, resume when ready" : ""}`).then(() => setDraft(null));
               }}
             >
               <span className={`w-12 text-xs font-semibold ${live ? "text-loss" : ""}`}>{name(live)}</span>
@@ -632,8 +680,8 @@ function HerAlpacaKeys({ v, busy, run }: { v: MirrorView; busy: boolean; run: (b
                     disabled={busy}
                     className="rounded-lg border border-accent px-2 py-0.5 text-xs font-semibold text-accent"
                     onClick={() =>
-                      confirm(`${heldNote}Copy her ${name(live)} account instead? The mirror pauses; when you resume, her ${name(live)} positions at that moment are the baseline.`) &&
-                      void run({ action: "alpacaUse", slot }, `Now copying her ${name(live)} account. Mirror paused, resume when ready`)
+                      confirm(`${heldNote}Copy A-book ${name(live)} account instead? The mirror pauses; when you resume, A-book ${name(live)} positions at that moment are the baseline.`) &&
+                      void run({ action: "alpacaUse", slot }, `Now copying A-book ${name(live)} account. Mirror paused, resume when ready`)
                     }
                   >
                     Copy this one
@@ -646,8 +694,8 @@ function HerAlpacaKeys({ v, busy, run }: { v: MirrorView; busy: boolean; run: (b
                   disabled={busy}
                   className="text-xs text-loss underline"
                   onClick={() =>
-                    confirm(`Remove her ${name(live)} keys?${copying ? " It's the account being copied: the mirror pauses and switches to the other one (or the env vars)." : ""}`) &&
-                    void run({ action: "alpacaKeysClear", slot }, `Her ${name(live)} keys removed${copying ? "; mirror paused" : ""}`)
+                    confirm(`Remove A-book ${name(live)} keys?${copying ? " It's the account being copied: the mirror pauses and switches to the other one (or the env vars)." : ""}`) &&
+                    void run({ action: "alpacaKeysClear", slot }, `A-book ${name(live)} keys removed${copying ? "; mirror paused" : ""}`)
                   }
                 >
                   Remove
@@ -664,7 +712,7 @@ function HerAlpacaKeys({ v, busy, run }: { v: MirrorView; busy: boolean; run: (b
           </div>
         );
       })}
-      <div className="text-xs text-muted">Switching the account copied pauses the mirror; when you resume, her positions at that moment are the baseline (nothing from before is copied).</div>
+      <div className="text-xs text-muted">Switching the account copied pauses the mirror; when you resume, A-book positions at that moment are the baseline (nothing from before is copied).</div>
     </div>
   );
 }
@@ -674,15 +722,15 @@ function StopTakeProfit({ v, busy, run }: { v: MirrorView; busy: boolean; run: (
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-ink-2">Take-profit at her stop:</span>
+        <span className="text-xs text-ink-2">Take-profit at A-book stop:</span>
         <div className="flex overflow-hidden rounded-lg border border-border text-xs">
           {[false, true].map((on) => (
             <button
               key={String(on)}
               disabled={busy || v.stopTp === on}
               onClick={() =>
-                (!on || confirm("Turn on take-profit at her stop? When she has a stop order (e.g. her OCO's stop), a limit order of yours waits at Schwab at the same price and follows it when she moves it. If she exits and yours hasn't filled within 1 second, it is cancelled and you exit at market.")) &&
-                void run({ action: "stopTp", on }, on ? "Take-profit at her stop is on" : "Take-profit at her stop is off (any waiting orders cancelled)")
+                (!on || confirm("Turn on take-profit at A-book stop? When the A-book has a stop order (e.g. A-book OCO's stop), a limit order of yours waits at Schwab at the same price and follows it when the A-book moves it. If the A-book exits and yours hasn't filled within 1 second, it is cancelled and you exit at market.")) &&
+                void run({ action: "stopTp", on }, on ? "Take-profit at A-book stop is on" : "Take-profit at A-book stop is off (any waiting orders cancelled)")
               }
               className={`px-2.5 py-1 ${v.stopTp === on ? "bg-accent text-page" : "text-ink-2"}`}
             >
@@ -691,7 +739,7 @@ function StopTakeProfit({ v, busy, run }: { v: MirrorView; busy: boolean; run: (
           ))}
         </div>
         <span className="text-xs text-muted">
-          a limit order of yours waits at Schwab at her stop price (her stop is your take-profit), moves when she moves it, and goes to market if hers fills and yours doesn&apos;t within 1 s. Invert, regular hours only.
+          a limit order of yours waits at Schwab at A-book stop price (A-book stop is your take-profit), moves when the A-book moves it, and goes to market if the A-book&apos;s stop fills and yours doesn&apos;t within 1 s. Invert, regular hours only.
         </span>
       </div>
       {v.takeProfits.length > 0 && (

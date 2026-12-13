@@ -37,7 +37,7 @@ export interface HerCreds {
 
 function cryptoKey(): Buffer {
   const base = process.env.MIRROR_CREDS_KEY || process.env.NEXTAUTH_SECRET;
-  if (!base) throw new Error("Set MIRROR_CREDS_KEY (or NEXTAUTH_SECRET) to store her keys");
+  if (!base) throw new Error("Set MIRROR_CREDS_KEY (or NEXTAUTH_SECRET) to store A-book keys");
   return createHash("sha256").update(`mirror-creds:${base}`).digest();
 }
 
@@ -82,7 +82,7 @@ export async function loadHerCreds(): Promise<HerCreds | null> {
   try {
     secret = decrypt(k.enc);
   } catch {
-    throw new Error("Her saved Alpaca keys can't be decrypted (MIRROR_CREDS_KEY or NEXTAUTH_SECRET changed): enter them again");
+    throw new Error("A-book saved Alpaca keys can't be decrypted (MIRROR_CREDS_KEY or NEXTAUTH_SECRET changed): enter them again");
   }
   return { keyId: k.keyId, secret, live: st.active === "live", savedAt: k.savedAt, account: k.account };
 }

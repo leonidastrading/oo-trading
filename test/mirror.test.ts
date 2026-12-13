@@ -32,6 +32,7 @@ import {
   fillDays,
   wantTakeProfits,
   dayAccounts,
+  outsideEntryWindow,
   accountDayPl,
   takeProfitOrder,
   nearStop,
@@ -710,5 +711,17 @@ describe("fill delay", () => {
     expect(d.maxDelaySec).toBe(3);
     expect(d.catchUps).toBe(1);
     expect(d.trades).toBe(4);
+  });
+});
+
+describe("entry window", () => {
+  const et = (hm: string) => Date.parse(`2026-12-14T${hm}:00-05:00`);
+  const w = { from: "09:30", to: "11:00" };
+  it("opens only inside the window", () => {
+    expect(outsideEntryWindow(et("09:29"), w)).toBe(true);
+    expect(outsideEntryWindow(et("09:30"), w)).toBe(false);
+    expect(outsideEntryWindow(et("10:59"), w)).toBe(false);
+    expect(outsideEntryWindow(et("11:00"), w)).toBe(true);
+    expect(outsideEntryWindow(et("15:00"), null)).toBe(false);
   });
 });
