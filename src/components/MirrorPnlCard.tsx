@@ -70,15 +70,15 @@ export function MirrorPnlCard() {
     <div className="space-y-3">
       {d.account && <div className="text-xs text-muted">Stats for the A-book {d.account} account: my side counts only trades copied from it.</div>}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Tile label="Her today" v={d.her.today} note="her whole Alpaca account" />
-        <Tile label="Her this week" v={d.her.week} note="since Monday" />
+        <Tile label="A-book today" v={d.her.today} note="whole A-book Alpaca account" />
+        <Tile label="A-book this week" v={d.her.week} note="since Monday" />
         <Tile label="Me today" v={d.mine.today} note={d.kind === "live" ? `my Schwab fills in these tickers${d.account ? `, copied from ${d.account}` : ""}` : `mirror ${kindNote}`} />
         <Tile label="Me this week" v={d.mine.week} note="since Monday" />
       </div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Tile label="Her tickers today" v={d.her.symbolsToday} note="just the mirrored tickers" />
-        <Tile label="Difference today" v={diff(d.mine.today, d.her.symbolsToday)} note="me − her, mirrored tickers" />
-        <Tile label="Difference this week" v={diff(d.mine.week, d.her.week)} note="me − her whole account" />
+        <Tile label="A-book tickers today" v={d.her.symbolsToday} note="just the mirrored tickers" />
+        <Tile label="Difference today" v={diff(d.mine.today, d.her.symbolsToday)} note="me − A-book, mirrored tickers" />
+        <Tile label="Difference this week" v={diff(d.mine.week, d.her.week)} note="me − whole A-book account" />
         <Tile label="Slippage today" v={anyLag ? Math.round(lagTotal * 100) / 100 : null} cost note={`my fill prices vs A-book's × my shares${anyEstimated ? " (≈ partly estimated)" : ""}; − = I got a better price`} />
       </div>
       {d.her.error && <div className="text-xs text-loss">A-book P/L: {d.her.error}</div>}
@@ -101,7 +101,7 @@ export function MirrorPnlCard() {
                 }}
               />
               <Legend wrapperStyle={{ fontSize: 12 }} />
-              <Line data={herCurve} dataKey="pl" name="Her P/L" type="linear" stroke="#a78bfa" strokeWidth={2} dot={false} isAnimationActive={false} />
+              <Line data={herCurve} dataKey="pl" name="A-book P/L" type="linear" stroke="#a78bfa" strokeWidth={2} dot={false} isAnimationActive={false} />
               <Line data={myCurve} dataKey="pl" name="My P/L" type="linear" stroke="#38bdf8" strokeWidth={2} dot={false} isAnimationActive={false} />
             </ComposedChart>
           </ResponsiveContainer>
@@ -134,7 +134,7 @@ export function MirrorPnlCard() {
                   formatter={(v, name) => [`${pts(Number(v))} pts`, name]}
                 />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Line data={herPts} dataKey="pts" name="Her points" type="linear" stroke="#a78bfa" strokeWidth={2} dot={false} isAnimationActive={false} />
+                <Line data={herPts} dataKey="pts" name="A-book points" type="linear" stroke="#a78bfa" strokeWidth={2} dot={false} isAnimationActive={false} />
                 <Line data={myPts} dataKey="pts" name="My points" type="linear" stroke="#38bdf8" strokeWidth={2} dot={false} isAnimationActive={false} />
               </ComposedChart>
             </ResponsiveContainer>
