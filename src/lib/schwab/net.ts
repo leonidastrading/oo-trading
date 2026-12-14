@@ -120,3 +120,9 @@ export async function schwabFetch(url: string, init: Init): Promise<SchwabRespon
   }
   throw new Error("unreachable");
 }
+
+/** One request by one given route, nothing else (no fallback, no alerts): for the route check page. */
+export async function schwabFetchVia(route: SchwabRoute, url: string, init: Init): Promise<SchwabResponse> {
+  if (route === "relay" && !process.env.SCHWAB_RELAY_URL?.trim()) throw new Error("SCHWAB_RELAY_URL isn't set");
+  return once(route, url, init);
+}
