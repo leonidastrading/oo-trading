@@ -453,7 +453,12 @@ export function countEntry(
   const left = open
     .filter((o) => orders.has(o.id) && o.symbol === symbol && (o.side.toLowerCase() === "buy") === long)
     .reduce((n, o) => n + Math.max(o.qty - o.filled, 0), 0);
-  return { ...e, at, orders: [...orders], lot, herLot: Math.max(e.herLot, filled + left) };
+  let count = filled + left;
+  // Her entry can't be bigger than what she holds on that side now (her position already includes what her
+  // orders still have to fill): fills and positions report at different moments, so a fill closing her other
+  // side can look like part of this entry.
+  if (nowQty !== undefined) count = Math.min(count, Math.max(e.herLot, Math.max(0, long ? nowQty : -nowQty)));
+  return { ...e, at, orders: [...orders], lot, herLot: Math.max(e.herLot, count) };
 }
 
 /**

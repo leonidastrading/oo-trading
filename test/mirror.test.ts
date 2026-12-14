@@ -579,6 +579,12 @@ describe("countEntry: her flips aren't double-counted", () => {
     const e = { order: null, herLot: 1, mine: 100, at: 10_000 };
     expect(countEntry(e, [f("1", 2, 10_000, "sell")], "TQQQ", false, [], -1).herLot).toBe(1);
   });
+  it("her cover fill shows up while her position already reads long 1 (her buy's fill not reported yet): entry stays 1", () => {
+    const e = { order: "o1", orders: ["o1"], herLot: 1, mine: 100, at: 10_000, lot: {} };
+    // Only the cover (buy 1, order o1) is reported; her position already shows the new long 1.
+    const n = countEntry(e, [f("1", 1, 10_000, "buy"), f("2", 1, 10_500, "buy")], "TQQQ", true, [], 1);
+    expect(n.herLot).toBe(1);
+  });
   it("a real add on the same side still counts", () => {
     const e = { order: null, herLot: 1, mine: 100, at: 10_000 };
     expect(countEntry(e, [f("1", 1, 10_000, "buy"), f("2", 1, 12_000, "buy")], "TQQQ", true, [], 2).herLot).toBe(2);
