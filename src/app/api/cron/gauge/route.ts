@@ -1,24 +1,9 @@
-import { requireKv } from "@/lib/apiGuard";
-import { NextResponse, type NextRequest } from "next/server";
-import { cronAuthorized } from "@/lib/cronAuth";
-import { captureClose, captureDue, captureOpen } from "@/lib/gaugeCapture";
+import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
 
-// 0DTE premium gauge captures, for an external scheduler (e.g. cron-job.org) at 10:00:00 and 16:01 ET on
-// weekdays. Auth: `Authorization: Bearer <token>` (or `?key=<token>` for schedulers without headers), where the
-// token is GAUGE_CRON_TOKEN (its own token, so CRON_SECRET needn't be shared) or CRON_SECRET.
-// ?step=open|close forces a step; without it, whichever is due runs. Read-only market data; no orders.
-export async function GET(req: NextRequest) {
-  const missing = requireKv();
-  if (missing) return missing;
-  if (!cronAuthorized(req)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const step = req.nextUrl.searchParams.get("step");
-  try {
-    if (step === "open") return NextResponse.json({ step, row: await captureOpen() });
-    if (step === "close") return NextResponse.json({ step, row: await captureClose() });
-    return NextResponse.json(await captureDue(Date.now(), { overwrite: true }));
-  } catch (e) {
-    return NextResponse.json({ error: (e as Error).message }, { status: 502 });
-  }
+// The 0DTE premium gauge is switched off: no Schwab calls. Answers 200 so an outside scheduler still pointed here
+// doesn't report failures (delete that job, e.g. on cron-job.org). Saved gauge rows stay in KV.
+export function GET() {
+  return NextResponse.json({ disabled: true, note: "0DTE premium gauge removed; nothing captured" });
 }
