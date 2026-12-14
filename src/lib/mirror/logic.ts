@@ -416,8 +416,23 @@ export function countEntry(
   symbol: string,
   long: boolean,
   open: HerOpenOrder[] = [],
+  nowQty?: number,
 ): LegEntry {
   const lot = { ...(e.lot ?? {}) };
+  // Only the part of a fill that opens or adds on this side counts: a sale that first closes her long (a flip,
+  // or closing one trade and opening the next a second later) is not part of her short entry.
+  const opening = new Map<string, number>();
+  if (nowQty !== undefined) {
+    const all = fills.filter((f) => f.symbol === symbol).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+    const signed = (f: HerFill) => (f.side.toLowerCase() === "buy" ? f.qty : -f.qty);
+    let pos = nowQty - all.reduce((n, f) => n + signed(f), 0);
+    const onSide = (p: number) => Math.max(0, long ? p : -p);
+    for (const f of all) {
+      const before = onSide(pos);
+      pos += signed(f);
+      opening.set(f.id, Math.max(0, onSide(pos) - before));
+    }
+  }
   const orders = new Set([...(e.orders ?? []), ...(e.order ? [e.order] : [])]);
   let at = e.at;
   const rel = fills
@@ -429,8 +444,10 @@ export function countEntry(
     if (at === undefined && orders.has(id) && t) at = t;
     const inWindow = at !== undefined && t > 0 && t >= at - 2_000 && t - at <= ENTRY_MERGE_MS;
     if (!orders.has(id) && !inWindow) continue;
+    const q = nowQty !== undefined ? (opening.get(f.id) ?? 0) : f.qty;
+    if (q <= 0) continue;
     orders.add(id);
-    lot[f.id] = f.qty;
+    lot[f.id] = q;
   }
   const filled = Object.values(lot).reduce((n, q) => n + q, 0);
   const left = open

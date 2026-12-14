@@ -1029,7 +1029,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron", h
             const st = entryStart(today, sym, long, positions[sym] ?? 0);
             if (st !== null && (e.at === undefined || !(e.orders ?? []).length)) base = { ...e, at: st };
           }
-          const n = countEntry(base, src, sym, long, herOpen);
+          const n = countEntry(base, src, sym, long, herOpen, positions[sym] ?? 0);
           if (n.herLot !== e.herLot) log.add(`A-book ${long ? "long" : "short"} ${sym} entry counted from A-book fills: ${e.herLot} → ${n.herLot} shares (your ${e.mine} stand for that)`, "warn");
           s.legEntry[leg] = n;
         }

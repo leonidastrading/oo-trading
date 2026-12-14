@@ -567,6 +567,24 @@ describe("countEntry", () => {
   });
 });
 
+describe("countEntry: her flips aren't double-counted", () => {
+  const f = (id: string, qty: number, at: number, side: string) => ({ id, orderId: `o${id}`, symbol: "TQQQ", side, qty, at });
+  it("sell 1 to close a long, then sell 1 to open a short a second later: her short entry is 1", () => {
+    const e = { order: null, herLot: 1, mine: 100, at: 10_000 };
+    // Her short is 1 now; both sales are within the entry window.
+    const n = countEntry(e, [f("1", 1, 9_500, "sell"), f("2", 1, 10_000, "sell")], "TQQQ", false, [], -1);
+    expect(n.herLot).toBe(1);
+  });
+  it("one order of 2 that flips long 1 to short 1 counts 1 for the short", () => {
+    const e = { order: null, herLot: 1, mine: 100, at: 10_000 };
+    expect(countEntry(e, [f("1", 2, 10_000, "sell")], "TQQQ", false, [], -1).herLot).toBe(1);
+  });
+  it("a real add on the same side still counts", () => {
+    const e = { order: null, herLot: 1, mine: 100, at: 10_000 };
+    expect(countEntry(e, [f("1", 1, 10_000, "buy"), f("2", 1, 12_000, "buy")], "TQQQ", true, [], 2).herLot).toBe(2);
+  });
+});
+
 describe("entryStart", () => {
   const f = (qty: number, at: number, side: string) => ({ id: String(at), orderId: null, symbol: "TQQQ", side, qty, at });
   it("finds her last move from flat on that side", () => {
