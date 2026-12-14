@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  pairWithHer,
+  foldLine,
+  type FoldLine,
   DEFAULT_TICKERS,
   parseUniverse,
   strandedLegs,
@@ -787,5 +790,46 @@ describe("her lot is capped at the most she held since the entry", () => {
   });
   it("no peak recorded (older entry): unchanged", () => {
     expect(legShouldHold("TQQQ+", 1, 100, { order: null, herLot: 2, mine: 100 }, true).target).toBe(50);
+  });
+});
+
+describe("take-profit rows pair only with her stop filling", () => {
+  const at = Date.parse("2026-12-14T16:20:00Z");
+  const tp: MirrorTrade = { at, side: "SELL", symbol: "TQQQ", shares: 91, price: 47.2, dry: false, leg: "TQQQ+", why: "take-profit at A-book stop 47.20", herSymbol: "TQQQ", herPrice: 47.2, herFillAt: null };
+  const old = { at: at - 2_707_500, side: "buy", qty: 1, symbol: "TQQQ", price: 47.42, orderId: "a" };
+  it("her last exit 45 minutes earlier isn't its trigger: not timed, keeps her stop price, says so", () => {
+    const r = pairWithHer(tp, [old], "invert");
+    expect(r.herFillAt).toBeNull();
+    expect(r.herPrice).toBe(47.2);
+    expect(r.why).toMatch(/A-book stop didn't fill/);
+    expect(pairWithHer(r, [old], "invert").why).toBe(r.why);
+  });
+  it("her stop filling a second before: paired and timed", () => {
+    const r = pairWithHer(tp, [old, { ...old, at: at - 800, price: 47.21, orderId: "b" }], "invert");
+    expect(r.herFillAt).toBe(at - 800);
+    expect(r.herPrice).toBe(47.21);
+  });
+  it("other trades unchanged: still paired with her latest fill", () => {
+    const r = pairWithHer({ ...tp, why: "A-book short TQQQ 1 → 0" }, [old], "invert");
+    expect(r.herFillAt).toBe(old.at);
+  });
+});
+
+describe("repeated log errors fold into one line", () => {
+  it("counts repeats instead of filling the log", () => {
+    const log: FoldLine[] = [];
+    const at = Date.parse("2026-12-14T17:21:00Z");
+    for (let i = 0; i < 40; i++) foldLine(log, { at: at + i * 5000, level: "error", text: `Take-profit check for TQQQ failed: Schwab 403: Access Denied ref ${1000 + i}` });
+    foldLine(log, { at: at + 300_000, level: "trade", text: "Sent SELL 100 TQQQ" });
+    expect(log).toHaveLength(2);
+    expect(log[1].text).toMatch(/repeated 40× since 12:21 PM ET$/);
+  });
+  it("different errors and info lines stay separate", () => {
+    const log: FoldLine[] = [];
+    foldLine(log, { at: 1, level: "info", text: "A" });
+    foldLine(log, { at: 2, level: "info", text: "A" });
+    foldLine(log, { at: 3, level: "error", text: "X failed" });
+    foldLine(log, { at: 4, level: "error", text: "Y failed" });
+    expect(log).toHaveLength(4);
   });
 });

@@ -25,3 +25,9 @@ export function assertReadOnly(method: string, path: string): void {
     throw new Error(`Blocked Schwab request: ${method} ${path} (dashboard is read-only)`);
   }
 }
+
+/** A Schwab error body for messages: its edge firewall's HTML "Access Denied" page as one short phrase. */
+export function errorBody(text: string, max = 300): string {
+  if (/<TITLE>\s*Access Denied/i.test(text)) return "Access Denied (Schwab's firewall blocked the request; it usually clears within minutes)";
+  return text.slice(0, max);
+}

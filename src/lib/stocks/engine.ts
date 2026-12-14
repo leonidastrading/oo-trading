@@ -195,13 +195,20 @@ export async function unmanagedStocks(acct: TradingAccount, trades: Trade[]): Pr
   return (await heldStocks(acct)).filter((h) => !managed.has(h.symbol));
 }
 
+/** Hard-to-borrow only when Schwab also gives a borrow rate above 0 (its flag alone is set on easy ETFs too). */
+export function htbOf(ref: { isHardToBorrow?: boolean; htbRate?: number } | undefined): boolean | null {
+  if (typeof ref?.isHardToBorrow !== "boolean") return null;
+  if (!ref.isHardToBorrow) return false;
+  return typeof ref.htbRate === "number" ? ref.htbRate > 0 : true;
+}
+
 export async function stockQuotes(symbols: string[]): Promise<Record<string, StockQuote>> {
   if (!symbols.length) return {};
   type Raw = Record<
     string,
     {
       quote?: { lastPrice?: number; bidPrice?: number; askPrice?: number; mark?: number; closePrice?: number };
-      reference?: { description?: string; isShortable?: boolean; isHardToBorrow?: boolean };
+      reference?: { description?: string; isShortable?: boolean; isHardToBorrow?: boolean; htbRate?: number };
     }
   >;
   const raw = await schwabGet<Raw>("/marketdata/v1/quotes", { symbols: [...new Set(symbols)].join(","), fields: "quote,reference" });
@@ -216,7 +223,9 @@ export async function stockQuotes(symbols: string[]): Promise<Record<string, Sto
       prevClose: r.quote.closePrice ?? null,
       description: r.reference?.description ?? null,
       shortable: typeof r.reference?.isShortable === "boolean" ? r.reference.isShortable : null,
-      hardToBorrow: typeof r.reference?.isHardToBorrow === "boolean" ? r.reference.isHardToBorrow : null,
+      // Schwab flags many liquid ETFs (e.g. TQQQ) hard-to-borrow with a 0% borrow rate: only a real fee counts.
+      hardToBorrow: htbOf(r.reference),
+      htbRate: typeof r.reference?.htbRate === "number" ? r.reference.htbRate : null,
     };
   }
   return out;

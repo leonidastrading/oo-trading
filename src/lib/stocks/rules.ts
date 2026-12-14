@@ -534,6 +534,8 @@ export interface StockQuote {
   description?: string | null;
   shortable: boolean | null;
   hardToBorrow: boolean | null;
+  /** Schwab's borrow rate (% a year), when it gives one. */
+  htbRate?: number | null;
   /** Previous session close, when Schwab sends it. */
   prevClose?: number | null;
 }

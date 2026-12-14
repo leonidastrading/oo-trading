@@ -3,7 +3,7 @@
 // (equity orders on the one trading account only), and (3) the STOCK_LIVE_TRADING=on server switch.
 // Without the switch nothing is sent; dry-run mode never reaches this file.
 import "server-only";
-import { SCHWAB_API } from "./readonly";
+import { errorBody, SCHWAB_API } from "./readonly";
 import { SchwabApiError, takeRateToken } from "./client";
 import { assertEquityOnly, isAllowedOrderPath } from "./orderGuard";
 import { getAccessToken } from "./tokens";
@@ -33,7 +33,7 @@ export async function schwabOrder<T = unknown>(method: "GET" | "POST" | "PUT" | 
       refreshed = true;
       continue;
     }
-    if (!res.ok) throw new SchwabApiError(`Schwab ${res.status}: ${(await res.text()).slice(0, 300) || res.statusText}`, res.status);
+    if (!res.ok) throw new SchwabApiError(`Schwab ${res.status}: ${errorBody(await res.text()) || res.statusText}`, res.status);
     const loc = res.headers.get("location");
     const orderId = loc?.match(/\/orders\/(\d+)/)?.[1] ?? null;
     const text = await res.text();

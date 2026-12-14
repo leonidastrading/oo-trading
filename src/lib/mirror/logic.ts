@@ -1077,6 +1077,23 @@ export function herOrderFor(
   };
 }
 
+/** My take-profit limit (or the rest of it sent at market): it answers her stop, not her last fill. */
+export const isTakeProfit = (t: { why: string }) => /^take-profit/.test(t.why);
+
+/**
+ * My trade paired with her fill (see herOrderFor), for the fills table. A catch-up isn't timed. A take-profit pairs
+ * only with an exit of hers within a minute of it (her stop filling); otherwise her stop didn't fill: it keeps her
+ * stop price, isn't timed, and says so.
+ */
+export function pairWithHer<T extends MirrorTrade>(t: T, fills: HerFillRow[], dir: Direction): T {
+  const m = herOrderFor(t, fills, dir);
+  if (isTakeProfit(t) && (!m || Math.abs(m.at - t.at) > 60_000)) {
+    return /didn't fill/.test(t.why) ? { ...t, herFillAt: null } : { ...t, herFillAt: null, why: `${t.why}; A-book stop didn't fill` };
+  }
+  if (!m) return t;
+  return { ...t, herSymbol: t.symbol, herPrice: m.price, herFillAt: isCatchUp(t) ? null : m.at };
+}
+
 export interface DayTrades {
   /** Round trips closed today (flat → position → flat, or a flip). */
   trades: number;
@@ -1172,4 +1189,31 @@ export function addsFor(
     next[id] = t;
   }
   return { known: true, adds, multShares, orders: [...byOrder.keys()], tracks: next };
+}
+
+/** A mirror log line (newest first in the log). */
+export interface FoldLine {
+  at: number;
+  level: "info" | "trade" | "warn" | "error";
+  text: string;
+}
+
+/** The same warning or error again (numbers aside), within the last few lines: count it, don't add a line. */
+const repeatKey = (l: FoldLine) => (l.level === "warn" || l.level === "error" ? l.text.replace(/\d+/g, "#").slice(0, 120) : null);
+const REPEAT_RE = / · repeated (\d+)× since [^·]+$/;
+
+/** Add a line to a newest-first log, folding a repeat of a recent warning or error into one line with a count. */
+export function foldLine<L extends FoldLine>(log: L[], l: L): void {
+  const k = repeatKey(l);
+  const i = k === null ? -1 : log.slice(0, 12).findIndex((o) => repeatKey({ ...o, text: o.text.replace(REPEAT_RE, "") }) === k);
+  if (i < 0) {
+    log.unshift(l);
+    return;
+  }
+  const o = log[i];
+  const m = o.text.match(REPEAT_RE);
+  const n = (m ? Number(m[1]) : 1) + 1;
+  const since = m ? o.text.slice(o.text.lastIndexOf(" since ") + 7) : new Date(o.at).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }) + " ET";
+  log.splice(i, 1);
+  log.unshift({ ...l, text: `${l.text.slice(0, 300)} · repeated ${n}× since ${since}` });
 }

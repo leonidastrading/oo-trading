@@ -1,7 +1,7 @@
 // Read-only Schwab Trader API client with a global rate limiter and backoff.
 import "server-only";
 import { KEYS, kv } from "../kv";
-import { assertReadOnly, SCHWAB_API } from "./readonly";
+import { assertReadOnly, errorBody, SCHWAB_API } from "./readonly";
 import { mockEnabled, mockResponse } from "./mock";
 import { getAccessToken } from "./tokens";
 
@@ -90,7 +90,7 @@ export async function schwabGet<T>(path: string, params: Record<string, string> 
       await kv().del(KEYS.backoff);
       return (await res.json()) as T;
     }
-    const body = (await res.text()).slice(0, 300);
+    const body = errorBody(await res.text());
     if (res.status === 401 && !refreshed) {
       refreshed = true;
       continue;
