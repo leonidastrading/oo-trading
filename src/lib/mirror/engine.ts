@@ -160,6 +160,8 @@ export interface MirrorState {
   /** Legs whose take-profit part-filled while she was still in: the rest of the limit is cancelled and the leg
    *  closed at market (leg → her stop price), then the leg waits like tpHold. */
   tpRest?: Record<string, number>;
+  /** Every take-profit order id placed and not yet seen ended at Schwab, so one the mirror lost track of is cancelled. */
+  tpPlaced?: string[];
 }
 
 /** A take-profit limit of mine at Schwab (id null in a dry run: only logged). */
@@ -648,7 +650,7 @@ async function tpFinish(ctx: Ctx, leg: string, positions: Positions, u: Universe
 }
 
 /** Read one take-profit at Schwab: book any new fill; true once it is no longer working (and it's dropped). */
-async function tpSync(s: MirrorState, log: Logger, c: MirrorConfig, acct: TradingAccount, sym: string): Promise<boolean> {
+async function tpSync(s: MirrorState, log: Logger, c: MirrorConfig, acct: TradingAccount, sym: string, cancelling = false): Promise<boolean> {
   const t = s.tp?.[sym];
   if (!t) return true;
   if (t.dry || !t.id) return false;
@@ -658,6 +660,10 @@ async function tpSync(s: MirrorState, log: Logger, c: MirrorConfig, acct: Tradin
     o = (await schwabOrder<O>("GET", `/trader/v1/accounts/${acct.hash}/orders/${t.id}`)).data;
   } catch (e) {
     if (/\b404\b|not found/i.test((e as Error).message)) {
+      // Schwab can briefly not find an order it just accepted: keep it. Older: drop it here; the sweep
+      // (tpSweep) keeps checking that id and cancels it if it turns out to be working.
+      if (!cancelling && Date.now() - t.at < 120_000) return false;
+      log.add(`Take-profit ${tpLabel(t)} (Schwab order ${t.id}) not found at Schwab: dropped; it's re-checked and cancelled if it shows up working`, "warn");
       delete s.tp![sym];
       return true;
     }
@@ -668,11 +674,55 @@ async function tpSync(s: MirrorState, log: Logger, c: MirrorConfig, acct: Tradin
   const avg = q > 0 ? Math.round((ex.reduce((n, l) => n + (l.price ?? 0) * (l.quantity ?? 0), 0) / q) * 100) / 100 : null;
   await tpFilled(s, log, c, t, Number(o?.filledQuantity ?? q) || 0, avg);
   const st = String(o?.status ?? "");
-  if (st && !OPEN_STATUSES.has(st) && st !== "PENDING_CANCEL") {
+  // Only a final status ends it: anything else (PENDING_ACKNOWLEDGEMENT, AWAITING_..., UNKNOWN) may still fill.
+  if (ENDED_STATUSES.has(st)) {
     delete s.tp![sym];
+    s.tpPlaced = (s.tpPlaced ?? []).filter((x) => x.replace(/^~/, "") !== t.id);
     return true;
   }
   return false;
+}
+
+/**
+ * Take-profit orders placed but no longer tracked (lost track of, or from before a restart): cancel any still
+ * working, and flag any that filled (the mirror's share counts didn't see it). Ended ones are forgotten.
+ */
+async function tpSweep(s: MirrorState, log: Logger): Promise<void> {
+  if (s.tpPlaced === undefined) {
+    // First run: today's take-profits from the log (marked ~: most filled or were cancelled as tracked, so a fill
+    // of one of these isn't flagged).
+    const { dayStart } = etBounds();
+    s.tpPlaced = [...new Set((await loadLog()).filter((l) => l.at >= dayStart).map((l) => l.text.match(/^Take-profit placed: .* Schwab order (\d+)/)?.[1]).filter((x): x is string => !!x))].map((x) => `~${x}`);
+  }
+  const tracked = new Set(Object.values(s.tp ?? {}).map((t) => t.id));
+  const loose = s.tpPlaced.filter((x) => !tracked.has(x.replace(/^~/, "")));
+  if (!loose.length) return;
+  const acct = await tradingAccount();
+  for (const entry of loose) {
+    const id = entry.replace(/^~/, "");
+    const drop = () => (s.tpPlaced = (s.tpPlaced ?? []).filter((x) => x !== entry));
+    try {
+      type O = { status?: string; filledQuantity?: number; orderLegCollection?: { instruction?: string; quantity?: number; instrument?: { symbol?: string } }[]; price?: number };
+      const o = (await schwabOrder<O>("GET", `/trader/v1/accounts/${acct.hash}/orders/${id}`)).data;
+      const st = String(o?.status ?? "");
+      const leg = o?.orderLegCollection?.[0];
+      const what = `${String(leg?.instruction ?? "").replace(/_/g, " ")} ${leg?.quantity ?? "?"} ${leg?.instrument?.symbol ?? ""} limit ${o?.price ?? "?"}`;
+      if (ENDED_STATUSES.has(st)) {
+        if (!entry.startsWith("~") && Number(o?.filledQuantity) > 0 && st === "FILLED") log.add(`A take-profit order the mirror had lost track of FILLED: ${what} (Schwab order ${id}). Check Schwab and the mirror's share counts`, "error");
+        drop();
+        continue;
+      }
+      if (!st) continue;
+      await schwabOrder("DELETE", `/trader/v1/accounts/${acct.hash}/orders/${id}`);
+      log.add(`Cancelled a leftover take-profit order the mirror wasn't tracking: ${what} (Schwab order ${id}, ${st})${Number(o?.filledQuantity) > 0 ? `; ${o?.filledQuantity} had filled: check the mirror's share counts` : ""}`, "warn");
+    } catch (e) {
+      if (/\b404\b|not found/i.test((e as Error).message)) {
+        drop();
+        continue;
+      }
+      log.add(`Couldn't check leftover take-profit order ${id}: ${(e as Error).message}`, "error");
+    }
+  }
 }
 
 /** Cancel a take-profit and wait for Schwab to confirm it is no longer working (fills booked). False = not confirmed. */
@@ -689,7 +739,7 @@ async function tpCancel(s: MirrorState, log: Logger, c: MirrorConfig, sym: strin
     acct = await tradingAccount();
     await schwabOrder("DELETE", `/trader/v1/accounts/${acct.hash}/orders/${t.id}`).catch(() => undefined); // already filled or gone: the reads below tell
     for (let i = 0; i < 10; i++) {
-      if (await tpSync(s, log, c, acct, sym)) {
+      if (await tpSync(s, log, c, acct, sym, true)) {
         log.add(`Take-profit ${tpLabel(t)} cancelled${t.filled ? ` (${t.filled} had filled)` : ""}: ${why}`, "trade");
         return true;
       }
@@ -706,6 +756,7 @@ async function tpCancel(s: MirrorState, log: Logger, c: MirrorConfig, sym: strin
 /** Cancel every take-profit (pause, switch off, flatten, account switch). */
 async function tpCancelAll(s: MirrorState, log: Logger, c: MirrorConfig | null, why: string): Promise<void> {
   s.tpRest = {};
+  if (c) await tpSweep(s, log).catch((e) => log.add(`Take-profit sweep failed: ${(e as Error).message}`, "error"));
   for (const sym of Object.keys(s.tp ?? {})) {
     const t = s.tp![sym];
     if (!c) {
@@ -735,6 +786,7 @@ async function tpBeforeOrder(ctx: Ctx, sym: string, closing: boolean, herFillAt:
 async function tpReconcile(ctx: Ctx, positions: Positions, herOpen: HerOpenOrder[], u: Universe): Promise<void> {
   const { s, log, c, mode } = ctx;
   s.tp ??= {};
+  if (mode !== "dry_run") await tpSweep(s, log).catch((e) => log.add(`Take-profit sweep failed: ${(e as Error).message}`, "error"));
   const on = tpActive(s, mode);
   const want = (): Record<string, TpWant> => (on ? wantTakeProfits(positions, herOpen, s.legs, s.direction, u, s.tpHold ?? {}) : {});
   let w = want();
@@ -772,6 +824,7 @@ async function tpReconcile(ctx: Ctx, positions: Positions, herOpen: HerOpenOrder
       acct ??= await tradingAccount();
       const r = await schwabOrder("POST", `/trader/v1/accounts/${acct.hash}/orders`, takeProfitOrder(y));
       s.tp[sym] = { id: r.orderId ?? null, symbol: y.symbol, leg: y.leg, side: y.side, price: y.price, shares: y.shares, filled: 0, stopId: y.stopId, at: Date.now(), dry: false };
+      if (r.orderId) s.tpPlaced = [...(s.tpPlaced ?? []), r.orderId].slice(-100);
       log.add(`Take-profit placed: ${tpLabel(y)} at A-book stop · Schwab order ${r.orderId ?? "(no id)"}`, "trade");
       if (!r.orderId) log.add("Schwab gave no order id for that take-profit: cancel it in Schwab if you switch this off", "error");
     } catch (e) {
@@ -796,7 +849,8 @@ function tpInStep(s: MirrorState, mode: MirrorMode, positions: Positions, herOpe
   return true;
 }
 
-const OPEN_STATUSES = new Set(["WORKING", "PENDING_ACTIVATION", "QUEUED", "ACCEPTED", "AWAITING_PARENT_ORDER", "AWAITING_CONDITION", "AWAITING_MANUAL_REVIEW", "NEW", "PENDING_REPLACE"]);
+/** Final Schwab order statuses; any other status may still fill. */
+const ENDED_STATUSES = new Set(["FILLED", "CANCELED", "REJECTED", "EXPIRED", "REPLACED"]);
 
 /** Cancel the mirror's own orders (last 2 days) that are still open, for these symbols. Never touches others. */
 async function cancelMirrorOrders(acct: TradingAccount, symbols: string[], log: Logger): Promise<void> {
@@ -805,7 +859,7 @@ async function cancelMirrorOrders(acct: TradingAccount, symbols: string[], log: 
   for (const id of [...new Set(ids)]) {
     try {
       const o = (await schwabOrder<{ status?: string }>("GET", `/trader/v1/accounts/${acct.hash}/orders/${id}`)).data;
-      if (o?.status && OPEN_STATUSES.has(o.status)) {
+      if (o?.status && !ENDED_STATUSES.has(o.status)) {
         await schwabOrder("DELETE", `/trader/v1/accounts/${acct.hash}/orders/${id}`);
         log.add(`Cancelled open mirror order ${id} (${o.status})`, "warn");
       }
