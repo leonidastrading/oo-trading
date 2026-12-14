@@ -19,7 +19,7 @@ import {
   type SerializedProfiles,
 } from "@/lib/scorecard";
 import { classifySpread, daysBetween } from "@/lib/spreads";
-import { closedMaxAge, etMidnightUtc, lastSessionDate, marketSession } from "@/lib/time";
+import { closedMaxAge, etMidnightUtc, marketSession, todayET } from "@/lib/time";
 
 export const dynamic = "force-dynamic";
 
@@ -73,7 +73,8 @@ export async function GET() {
   const now = Date.now();
   const phase = marketSession(now).phase;
   const live = phase === "open" || phase === "final";
-  const date = lastSessionDate(now);
+  // Today's calendar day (ET): the chart keeps the day's bars and trades after the close and clears at midnight.
+  const date = todayET(now);
   const [bars, fills] = await Promise.all([
     cachedMinuteBars("$SPX", date, live ? 60_000 : closedMaxAge(now, 6 * 3600_000)),
     cachedFills(date, live ? 60_000 : closedMaxAge(now, 30 * 60_000)),

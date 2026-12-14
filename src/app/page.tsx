@@ -19,9 +19,8 @@ import type { LiveData } from "@/lib/views";
 import { expirationLabel, type SpreadGroup } from "@/lib/spreads";
 
 /** The best-close price as the panel shows it: the plateau edge when the max runs to a side, else the peak. */
-function bestCloseLine(e: ExpiryData | undefined): BestCloseLine | null {
-  if (!e) return null;
-  const b = e.analysis.best;
+function bestCloseLine(b: ExpiryData["analysis"]["best"] | null | undefined): BestCloseLine | null {
+  if (!b) return null;
   const price = !b.atEdge && b.range && b.edge === "above" ? b.range.low : !b.atEdge && b.range && b.edge === "below" ? b.range.high : b.price;
   // A flat best zone with both ends in range (an iron condor's body): show both edges.
   const high = !b.atEdge && b.range && b.edge === null && b.range.high > b.range.low ? b.range.high : undefined;
@@ -197,7 +196,7 @@ export default function LivePage() {
           { id: "expiry", label: "Best SPX close / expiry chart", node: expiryPanel },
           { id: "day", label: "Day P/L", node: <DayPnlChart curve={data?.dayCurve} /> },
           { id: "closed", label: "Closed P/L today", node: <ClosedPnlChart points={data?.closedCurve ?? []} /> },
-          { id: "spx", label: "SPX chart", node: <SpxDayChart best={bestCloseLine(spxExpiry)} spot={spx} /> },
+          { id: "spx", label: "SPX chart", node: <SpxDayChart best={bestCloseLine(data?.chartBest)} spot={spx} /> },
           { id: "expiring", label: "Expiring today", node: expiringPanel },
           { id: "other", label: "Other positions", node: otherPanel },
           { id: "gauge", label: "0DTE premium gauge", node: <GaugePanel /> },

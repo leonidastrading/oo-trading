@@ -92,6 +92,8 @@ export interface LiveData {
   expiring: ExpiryChart[];
   /** Expiration the page focuses on: today until the close, then the next trading day. */
   expiryDate: string;
+  /** Best SPX close for today's expiration, for the SPX chart: kept after the close until midnight ET. */
+  chartBest?: CloseAnalysis["best"] | null;
   closedCurve: ClosedPoint[];
   /** The session's day P/L, one sample per minute from the open (see recordDaySample). */
   dayCurve: DayCurve;
@@ -198,6 +200,7 @@ export function splitExpired(
     pending,
     orders,
     realized: Math.round(orders.reduce((s, o) => s + o.realized, 0) * 100) / 100,
+    sessionDate: opts.sessionDate,
   };
 }
 
@@ -266,7 +269,8 @@ export async function getLiveData(force = false): Promise<LiveData> {
     return { meta, fetchedAt: null, account: null, spx: null, vix: null, pl: null, groups: [], expiring: [], expiryDate: expiryFocusDate(now), closedCurve: [], dayCurve: { base: null, baseKind: null, from: 0, to: 0, samples: [] } };
   }
 
-  const sessionDate = lastSessionDate(now);
+  // The Live page shows the calendar day (ET): the day's trades stay up after the close and clear at midnight.
+  const sessionDate = todayET(now);
   const [acct, fills] = await Promise.all([
     cachedAccount(maxAge(policy.positionsMs), allowForce),
     cachedFills(sessionDate, maxAge(policy.transactionsMs), allowForce),
@@ -301,11 +305,27 @@ export async function getLiveData(force = false): Promise<LiveData> {
     }
   }
   expiring.sort((a, b) => (a.underlying === "SPX" ? -1 : b.underlying === "SPX" ? 1 : a.underlying.localeCompare(b.underlying)));
+  // The SPX chart's best close: today's SPX expiration while it has legs (saved), else the last one saved today,
+  // so the line stays after the legs expire or close and through the evening; a new day starts with none.
+  const spxToday = expiring.find((e) => e.underlying === "SPX" && e.expiration === sessionDate);
+  let chartBest: CloseAnalysis["best"] | null = spxToday?.analysis.best ?? null;
+  try {
+    if (chartBest) await kv().set(`live:bestclose:${sessionDate}`, JSON.stringify(chartBest), { px: 2 * 86_400_000 });
+    else {
+      const saved = await kv().get<CloseAnalysis["best"] | string>(`live:bestclose:${sessionDate}`);
+      chartBest = typeof saved === "string" ? (JSON.parse(saved) as CloseAnalysis["best"]) : (saved ?? null);
+    }
+  } catch {
+    // Best-close line only; the rest of the page doesn't depend on it.
+  }
 
   const b = acct.data?.balances;
   const closes = realizedOn(fillList, sessionDate);
   const fee = feesOn(fillList, sessionDate);
-  const expired = splitExpired(positions, fillList, quotes.data, now);
+  const split = splitExpired(positions, fillList, quotes.data, now);
+  // After midnight, yesterday's expirations belong to yesterday: keep their legs out of the open positions but off today's P/L.
+  const expired =
+    split.sessionDate === sessionDate ? split : { ...split, pending: [], orders: [], realized: 0 };
   const pl = acct.data
     ? {
         open: Math.round(expired.open.reduce((s, p) => s + p.plOpen, 0) * 100) / 100,
@@ -376,6 +396,7 @@ export async function getLiveData(force = false): Promise<LiveData> {
     groups: openGroups,
     expiring,
     expiryDate,
+    chartBest,
     closedCurve: closedCurve(
       [...groupClosesByOrder(closes), ...expired.orders],
       etMidnightUtc(sessionDate).getTime() + (session.closeMin - 15) * 60000,
