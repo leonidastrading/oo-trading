@@ -580,7 +580,7 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     s.legs[intent.leg] = Math.max(0, (s.legs[intent.leg] ?? 0) + (intent.open ? shares : -shares));
     if (intent.open && intent.entry) {
       const e = intent.entry;
-      s.legEntry[intent.leg] = { order: e.order, herLot: e.herLot, mine: shares, at: e.at, orders: e.orders ?? (e.order ? [e.order] : []), lot: (e.orders ?? []).length || e.order ? {} : undefined };
+      s.legEntry[intent.leg] = { order: e.order, herLot: e.herLot, mine: shares, at: e.at, orders: e.orders ?? (e.order ? [e.order] : []), lot: (e.orders ?? []).length || e.order ? {} : undefined, peak: e.herLot };
     }
   }
   return true;
@@ -1052,6 +1052,13 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron", h
       s.herHeldSince = g.since;
       if (newlyHeld) log.add(`A-book position read smaller with no sale of the A-book's behind it (${g.held.join(", ")}): waiting for A-book fills before trading`);
       positions = g.accepted;
+      // Her lot can't be more than the most she has held on that side since the entry (see lotOf).
+      for (const [leg, e] of Object.entries(s.legEntry ?? {})) {
+        if (!e) continue;
+        const p = positions[legHer(leg)] ?? 0;
+        const side = Math.max(0, leg.endsWith("+") ? p : -p);
+        e.peak = Math.max(e.peak ?? 0, side);
+      }
       // A leg a take-profit closed while she stayed in opens again only once her position changes.
       for (const [leg, was] of Object.entries(s.tpHold ?? {})) if ((positions[legHer(leg)] ?? 0) !== was) delete s.tpHold![leg];
       const d = diffPositions(s.her, positions, s.legs, s.direction, u);

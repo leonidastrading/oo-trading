@@ -774,3 +774,18 @@ describe("where the time goes", () => {
     expect(day.hops?.herRead).toBe(300);
   });
 });
+
+describe("her lot is capped at the most she held since the entry", () => {
+  it("an entry miscounted as 2 while she only ever held 1 still targets my full 100", () => {
+    const e = { order: null, herLot: 2, mine: 100, peak: 1 };
+    expect(legShouldHold("TQQQ+", 1, 50, e, true).target).toBe(100);
+    expect(proportionalStep(1, 1, 50, e, []).kind).toBe("trade");
+  });
+  it("a real entry of 2 then half sold still halves", () => {
+    const e = { order: null, herLot: 2, mine: 100, peak: 2 };
+    expect(legShouldHold("TQQQ+", 1, 100, e, true).target).toBe(50);
+  });
+  it("no peak recorded (older entry): unchanged", () => {
+    expect(legShouldHold("TQQQ+", 1, 100, { order: null, herLot: 2, mine: 100 }, true).target).toBe(50);
+  });
+});

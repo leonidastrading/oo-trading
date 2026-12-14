@@ -193,7 +193,17 @@ export interface LegEntry {
   orders?: string[];
   /** Her entry fills counted so far (fill id → shares): her lot is at least their sum. */
   lot?: Record<string, number>;
+  /** The largest position she has held on this side since the entry (from her positions, incl. what her
+   * orders still have to fill). Her lot never counts as more than this. */
+  peak?: number;
 }
+
+/**
+ * Her entry lot as used for sizing: never more than the most she actually held on that side since the entry.
+ * Fills and positions report at different moments, so counting fills can take a fill that closed her other
+ * side as part of this entry (her flips); her positions can't.
+ */
+export const lotOf = (e: LegEntry) => (e.peak !== undefined && e.peak > 0 ? Math.min(e.herLot, e.peak) : e.herLot);
 
 /** Orders of hers that start filling within this long of her first entry fill count as one entry (fast clicks). */
 export const ENTRY_MERGE_MS = 10_000;
@@ -232,7 +242,7 @@ export function proportionalStep(was: number, is: number, held: number, entry: L
     const inEntry = (o: HerOrderSeen) => known.has(o.id) || adopt || (entry.at !== undefined && o.at - entry.at <= ENTRY_MERGE_MS);
     if (orders.every(inEntry)) return { kind: "grow", herLot: is, orders: [...new Set([...known, ...orders.map((o) => o.id)])] };
   }
-  const target = Math.max(Math.round((is * entry.mine) / entry.herLot), 0);
+  const target = Math.max(Math.round((is * entry.mine) / lotOf(entry)), 0);
   return { kind: "trade", delta: target - held, target };
 }
 
@@ -258,7 +268,7 @@ export function legShouldHold(
   // "Her shares × N": a fixed target, so extra shares from any earlier slip get trimmed and nothing piles up.
   if (ratio !== undefined && ratio > 0) return { herSide, target: multTarget(herSide, ratio) };
   if (!proportional) return { herSide, target: null };
-  if (entry && held > 0) return { herSide, target: Math.max(Math.round((herSide * entry.mine) / entry.herLot), 0) };
+  if (entry && held > 0) return { herSide, target: Math.max(Math.round((herSide * entry.mine) / lotOf(entry)), 0) };
   if (held > 0) return { herSide, target: held, bootstrap: { order: null, herLot: herSide, mine: held } };
   return { herSide, target: "open" };
 }
