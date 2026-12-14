@@ -1,11 +1,18 @@
 // Read-only Schwab Trader API client with a global rate limiter and backoff.
 import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { KEYS, kv } from "../kv";
 import { assertReadOnly, errorBody, SCHWAB_API } from "./readonly";
 import { mockEnabled, mockResponse } from "./mock";
 import { getAccessToken } from "./tokens";
 
 export const RATE_LIMIT_PER_MIN = 60;
+/** Schwab allows 120 requests/min; the mirror may use up to this many, so page loads can never starve its orders. */
+const PRIORITY_LIMIT_PER_MIN = 110;
+const priority = new AsyncLocalStorage<boolean>();
+/** Run `fn` with priority for its Schwab calls (the mirror): not held back by page loads' limit or backoff. */
+export const withSchwabPriority = <T>(fn: () => Promise<T>): Promise<T> => priority.run(true, fn);
+const isPriority = () => priority.getStore() === true;
 const MAX_BACKOFF_MS = 120_000;
 
 export class SchwabApiError extends Error {
@@ -24,6 +31,7 @@ interface Backoff {
 }
 
 async function checkBackoff() {
+  if (isPriority()) return;
   const b = await kv().get<Backoff>(KEYS.backoff);
   if (b && b.until > Date.now()) {
     throw new SchwabApiError(
@@ -47,8 +55,8 @@ async function bumpBackoff(retryAfterSec?: number) {
 export async function takeRateToken() {
   const minute = Math.floor(Date.now() / 60_000);
   const n = await kv().incr(KEYS.rateWindow(minute), 70);
-  if (n > RATE_LIMIT_PER_MIN) {
-    throw new SchwabApiError("Local rate limit reached (60 requests/min); serving cached data", 429, (minute + 1) * 60_000);
+  if (n > (isPriority() ? PRIORITY_LIMIT_PER_MIN : RATE_LIMIT_PER_MIN)) {
+    throw new SchwabApiError(isPriority() ? `Local rate limit reached (${PRIORITY_LIMIT_PER_MIN} requests/min)` : "Local rate limit reached (60 requests/min); serving cached data", 429, (minute + 1) * 60_000);
   }
 }
 

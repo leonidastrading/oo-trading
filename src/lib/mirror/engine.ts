@@ -7,7 +7,7 @@ import { tokenStatus } from "../schwab/tokens";
 import { schwabOrder } from "../schwab/trading";
 import { heldStocks, stockQuotes, tradingAccount, type TradingAccount } from "../stocks/engine";
 import { cachedMinuteBars } from "../schwab/data";
-import { schwabGet } from "../schwab/client";
+import { schwabGet, withSchwabPriority } from "../schwab/client";
 import { cached } from "../cache";
 import { normalizeTransactions, type Fill, type SchwabTransaction } from "../realized";
 import { etParts } from "../time";
@@ -277,7 +277,7 @@ async function withMirrorLock<T>(fn: () => Promise<T>): Promise<T | { busy: true
   const ok = await store().set(K.lock, String(Date.now()), { px: 50_000, nx: true });
   if (!ok) return { busy: true };
   try {
-    return await fn();
+    return await withSchwabPriority(fn);
   } finally {
     await store().del(K.lock);
   }
