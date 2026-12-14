@@ -1753,6 +1753,8 @@ export interface MirrorView {
   herDetail: HerDetail | null;
   /** Her round trips today per ticker (null when her fills couldn't be read). */
   herToday: Record<string, DayTrades> | null;
+  /** My (B-book) round trips today per ticker, from the mirror's Schwab fills (null when they couldn't be read). */
+  myToday: Record<string, DayTrades> | null;
   herError: string | null;
   legs: Legs;
   pending: Pending[];
@@ -1824,6 +1826,19 @@ export async function mirrorView(): Promise<MirrorView> {
   } catch (e) {
     mineError = isAuthError(e) ? "Schwab login expired: reconnect on the Settings page" : (e as Error).message;
   }
+  let myToday: MirrorView["myToday"] = null;
+  try {
+    const { dayStart } = etBounds();
+    const today = (await loadTrades()).filter((t) => !t.dry && t.at >= dayStart && u.symbols.includes(t.symbol));
+    myToday = {};
+    for (const sym of u.symbols) {
+      const fills = today.filter((t) => t.symbol === sym).map((t) => ({ at: t.at, qty: (t.side === "BUY" ? 1 : -1) * t.shares, price: t.price }));
+      const held = mine?.find((m) => m.symbol === sym)?.qty ?? 0;
+      myToday[sym] = dayTrades(fills, held - fills.reduce((n, f) => n + f.qty, 0));
+    }
+  } catch {
+    myToday = null;
+  }
   const ts = await tokenStatus().catch(() => null);
   const schwab = !ts
     ? { connected: false, message: "Couldn't read the Schwab login status" }
@@ -1889,6 +1904,7 @@ export async function mirrorView(): Promise<MirrorView> {
     her: s.her,
     herDetail,
     herToday,
+    myToday,
     herLive,
     herError,
     legs: Object.fromEntries(legKeys(u).map((k) => [k, s.legs[k] ?? 0])),

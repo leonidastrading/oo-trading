@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { MirrorView } from "@/lib/mirror/engine";
-import { legTarget, type Universe } from "@/lib/mirror/logic";
+import { legTarget, type DayTrades, type Universe } from "@/lib/mirror/logic";
 import { MirrorPnlCard } from "./MirrorPnlCard";
 import { money, plClass } from "./format";
 import { formatDateTimeET } from "@/lib/time";
@@ -492,6 +492,8 @@ export function MirrorPanel() {
                             <>
                               <th className="py-1 pr-2 text-right font-normal" title="A-book round trips today: flat → position → flat (a flip counts as one closing and one opening)">A-book trades today</th>
                               <th className="py-1 pr-2 text-right font-normal" title="share of A-book round trips today that made money">A-book accuracy</th>
+                              <th className="py-1 pr-2 text-right font-normal" title="B-book (my Schwab) round trips today from the mirror's fills: flat → position → flat">B-book trades today</th>
+                              <th className="py-1 pr-2 text-right font-normal" title="share of B-book round trips today that made money">B-book accuracy</th>
                             </>
                           )}
                         </tr>
@@ -518,8 +520,7 @@ export function MirrorPanel() {
                                 </>
                               ) : (
                                 (() => {
-                                  const t = v.herToday?.[sym];
-                                  return (
+                                  const cells = (t: DayTrades | undefined) => (
                                     <>
                                       <td className="py-1 pr-2 text-right">
                                         {t ? <b>{t.trades}</b> : "—"}
@@ -537,6 +538,12 @@ export function MirrorPanel() {
                                           <span className="text-muted">—</span>
                                         )}
                                       </td>
+                                    </>
+                                  );
+                                  return (
+                                    <>
+                                      {cells(v.herToday?.[sym])}
+                                      {cells(v.myToday?.[sym])}
                                     </>
                                   );
                                 })()
