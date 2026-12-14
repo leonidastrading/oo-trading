@@ -8,6 +8,7 @@ import { schwabOrder } from "../schwab/trading";
 import { heldStocks, stockQuotes, tradingAccount, type TradingAccount } from "../stocks/engine";
 import { cachedMinuteBars } from "../schwab/data";
 import { schwabGet, withSchwabPriority } from "../schwab/client";
+import { alertSoon } from "../alerts";
 import { cached } from "../cache";
 import { normalizeTransactions, type Fill, type SchwabTransaction } from "../realized";
 import { etParts } from "../time";
@@ -580,6 +581,7 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
       const msg = (e as Error).message;
       if (isAuthError(e)) s.schwabError = "Schwab login expired: reconnect on the Settings page";
       log.add(`Order refused (${intent.side} ${shares} ${intent.symbol}): ${isAuthError(e) ? "Schwab login expired, reconnect in Settings" : msg}`, "error");
+      await alertSoon("mirror-order-refused", "Mirror order NOT placed", `${intent.side.replace(/_/g, " ")} ${shares} ${intent.symbol} was refused: ${isAuthError(e) ? "Schwab login expired, reconnect in Settings" : msg.slice(0, 200)}. The mirror retries on its next check; check Schwab if it keeps failing.`, { throttleMs: 60_000, high: true });
       return false;
     }
   }
@@ -831,6 +833,7 @@ async function tpReconcile(ctx: Ctx, positions: Positions, herOpen: HerOpenOrder
       if (!r.orderId) log.add("Schwab gave no order id for that take-profit: cancel it in Schwab if you switch this off", "error");
     } catch (e) {
       log.add(`Take-profit refused (${tpLabel(y)}): ${isAuthError(e) ? "Schwab login expired, reconnect in Settings" : (e as Error).message}`, "error");
+      await alertSoon("mirror-tp-refused", "Take-profit NOT placed", `${tpLabel(y)} was refused: ${(e as Error).message.slice(0, 200)}`, { throttleMs: 5 * 60_000 });
     }
   }
   // Part fills booked elsewhere (e.g. while cancelling it before another order).

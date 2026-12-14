@@ -1,6 +1,7 @@
 // Schwab OAuth 2 (authorization code) + token storage/refresh in KV.
 import "server-only";
 import { KEYS, kv } from "../kv";
+import { schwabFetch } from "./net";
 import { errorBody } from "./readonly";
 
 const OAUTH = "https://api.schwabapi.com/v1/oauth";
@@ -37,13 +38,13 @@ export function authorizeUrl(state: string): string {
 
 async function tokenRequest(body: Record<string, string>) {
   const basic = Buffer.from(`${env("SCHWAB_CLIENT_ID")}:${env("SCHWAB_CLIENT_SECRET")}`).toString("base64");
-  const res = await fetch(`${OAUTH}/token`, {
+  const res = await schwabFetch(`${OAUTH}/token`, {
     method: "POST",
     headers: { Authorization: `Basic ${basic}`, "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams(body),
-    cache: "no-store",
+    body: new URLSearchParams(body).toString(),
+    timeoutMs: 15_000,
   });
-  const text = await res.text();
+  const text = res.text;
   if (!res.ok) throw new SchwabAuthError(`Schwab token endpoint ${res.status}: ${errorBody(text, 200)}`);
   return JSON.parse(text) as { access_token: string; refresh_token?: string; expires_in: number };
 }

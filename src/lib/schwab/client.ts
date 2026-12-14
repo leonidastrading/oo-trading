@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { KEYS, kv } from "../kv";
 import { assertReadOnly, errorBody, SCHWAB_API } from "./readonly";
 import { mockEnabled, mockResponse } from "./mock";
+import { schwabFetch, type SchwabResponse } from "./net";
 import { getAccessToken } from "./tokens";
 
 export const RATE_LIMIT_PER_MIN = 60;
@@ -77,13 +78,12 @@ export async function schwabGet<T>(path: string, params: Record<string, string> 
   for (let attempt = 0; ; attempt++) {
     await takeRateToken();
     const token = await getAccessToken(refreshed);
-    let res: Response;
+    let res: SchwabResponse;
     try {
-      res = await fetch(url, {
+      res = await schwabFetch(url.toString(), {
         method: "GET",
         headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-        cache: "no-store",
-        signal: AbortSignal.timeout(10_000),
+        timeoutMs: 10_000,
       });
     } catch (e) {
       if (attempt < 2) {
@@ -96,9 +96,9 @@ export async function schwabGet<T>(path: string, params: Record<string, string> 
 
     if (res.ok) {
       await kv().del(KEYS.backoff);
-      return (await res.json()) as T;
+      return JSON.parse(res.text) as T;
     }
-    const body = errorBody(await res.text());
+    const body = errorBody(res.text);
     if (res.status === 401 && !refreshed) {
       refreshed = true;
       continue;

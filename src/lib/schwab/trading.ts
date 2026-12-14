@@ -6,6 +6,7 @@ import "server-only";
 import { errorBody, SCHWAB_API } from "./readonly";
 import { SchwabApiError, takeRateToken } from "./client";
 import { assertEquityOnly, isAllowedOrderPath } from "./orderGuard";
+import { schwabFetch } from "./net";
 import { getAccessToken } from "./tokens";
 
 /** The server-side switch for live orders (a Vercel env var; off unless set to "on"). */
@@ -22,21 +23,20 @@ export async function schwabOrder<T = unknown>(method: "GET" | "POST" | "PUT" | 
   for (;;) {
     await takeRateToken();
     const token = await getAccessToken(refreshed);
-    const res = await fetch(SCHWAB_API + path, {
+    const res = await schwabFetch(SCHWAB_API + path, {
       method,
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      cache: "no-store",
-      signal: AbortSignal.timeout(15_000),
+      timeoutMs: 15_000,
     });
     if (res.status === 401 && !refreshed) {
       refreshed = true;
       continue;
     }
-    if (!res.ok) throw new SchwabApiError(`Schwab ${res.status}: ${errorBody(await res.text()) || res.statusText}`, res.status);
+    if (!res.ok) throw new SchwabApiError(`Schwab ${res.status}: ${errorBody(res.text) || res.statusText}`, res.status);
     const loc = res.headers.get("location");
     const orderId = loc?.match(/\/orders\/(\d+)/)?.[1] ?? null;
-    const text = await res.text();
+    const text = res.text;
     return { orderId, data: text ? (JSON.parse(text) as T) : null };
   }
 }

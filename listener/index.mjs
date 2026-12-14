@@ -8,6 +8,14 @@
 // Env: CRON_SECRET (required); MIRROR_POLL_URL (default https://oo-trading.vercel.app/api/mirror/poll);
 //      ALPACA_KEY_ID, ALPACA_SECRET_KEY, ALPACA_STREAM_URL (default wss://paper-api.alpaca.markets/stream): fallback only.
 // It never logs a key or secret, and it never trades itself: all rules and orders stay on the server.
+//
+// Schwab relay (backup route): the dashboard can send its Schwab requests out from here instead of from Vercel
+// (see src/lib/schwab/net.ts). It's an HTTPS tunnel (HTTP CONNECT) to api.schwabapi.com:443 only, signed with
+// CRON_SECRET: it passes encrypted bytes both ways and can't read the requests, the Schwab login or the answers.
+// Reached through a Railway TCP Proxy pointed at RELAY_PORT (default 8080).
+import crypto from "node:crypto";
+import http from "node:http";
+import net from "node:net";
 import WebSocket from "ws";
 
 const env = (k, d) => process.env[k] || d;
@@ -214,6 +222,50 @@ async function positionCheck() {
     checking = false;
   }
 }
+
+// ---- Schwab relay ----
+const RELAY_PORT = Number(env("RELAY_PORT", "8080"));
+const RELAY_HOSTS = new Set(env("RELAY_ALLOW", "api.schwabapi.com:443").split(",").map((h) => h.trim()));
+function relayAuthOk(h) {
+  const m = /^Bearer (\d{10,16})\.([0-9a-f]{64})$/.exec(String(h ?? ""));
+  if (!m || Math.abs(Date.now() - Number(m[1])) > 120_000) return false;
+  const want = crypto.createHmac("sha256", CRON).update(`schwab-relay:${m[1]}`).digest("hex");
+  return crypto.timingSafeEqual(Buffer.from(want), Buffer.from(m[2]));
+}
+const relay = http.createServer((req, res) => {
+  res.writeHead(req.url === "/health" ? 200 : 404).end(req.url === "/health" ? "ok" : "");
+});
+relay.on("connect", (req, client, head) => {
+  const target = String(req.url ?? "");
+  const authed = relayAuthOk(req.headers["proxy-authorization"]);
+  if (!authed || !RELAY_HOSTS.has(target)) {
+    log(`relay: refused CONNECT ${authed ? `to ${target} (not allowed)` : "(bad or old signature)"}`);
+    client.end(authed ? "HTTP/1.1 403 Forbidden\r\n\r\n" : "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+    return;
+  }
+  const i = target.lastIndexOf(":");
+  let open = false;
+  const up = net.connect(Number(target.slice(i + 1)), target.slice(0, i), () => {
+    open = true;
+    client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    if (head?.length) up.write(head);
+    up.pipe(client);
+    client.pipe(up);
+  });
+  up.setTimeout(120_000, () => up.destroy());
+  const done = () => {
+    up.destroy();
+    client.destroy();
+  };
+  up.on("error", (e) => {
+    log(`relay: ${target} error: ${e.message}`);
+    if (!open && !client.destroyed) client.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+  });
+  up.on("close", done);
+  client.on("error", done);
+  client.on("close", done);
+});
+relay.listen(RELAY_PORT, () => log(`Schwab relay listening on port ${RELAY_PORT} (to ${[...RELAY_HOSTS].join(", ")})`));
 
 log("mirror listener starting");
 await checkPaused(); // also fetches her keys
