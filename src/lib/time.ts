@@ -158,9 +158,9 @@ export interface RefreshPolicy {
 export function refreshPolicy(phase: MarketPhase): RefreshPolicy {
   switch (phase) {
     case "final":
-      return { positionsMs: 10_000, transactionsMs: 60_000, pollMs: 10_000 };
+      return { positionsMs: 20_000, transactionsMs: 60_000, pollMs: 20_000 };
     case "open":
-      return { positionsMs: 15_000, transactionsMs: 60_000, pollMs: 15_000 };
+      return { positionsMs: 30_000, transactionsMs: 60_000, pollMs: 30_000 };
     default:
       return { positionsMs: Infinity, transactionsMs: Infinity, pollMs: null };
   }

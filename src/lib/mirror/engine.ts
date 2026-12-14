@@ -1813,8 +1813,8 @@ export async function mirrorView(): Promise<MirrorView> {
   let mineError: string | null = null;
   try {
     const acct = await tradingAccount();
-    // Fresh within 4 s: the panel refreshes every 5 s and should show Schwab as it is.
-    mine = (await heldStocks(acct, false, 4_000)).filter((h) => u.symbols.includes(h.symbol)).map((h) => {
+    // Schwab positions on the panel: fresh within 15 s (the panel itself refreshes every 5 s from the mirror's own state).
+    mine = (await heldStocks(acct, false, 15_000)).filter((h) => u.symbols.includes(h.symbol)).map((h) => {
         const price = h.qty && Number.isFinite(h.marketValue) ? h.marketValue / h.qty : null;
         return { symbol: h.symbol, qty: h.qty, avgPrice: h.avgPrice, price, pl: price === null ? null : Math.round((price - h.avgPrice) * h.qty * 100) / 100 };
       });
