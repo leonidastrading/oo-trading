@@ -188,7 +188,7 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
       // Headroom for the entry/exit labels: daily via margins; intraday it's added in price terms (see
       // autoscaleInfoProvider) so a best-close line beyond the bars doesn't add a second, empty margin.
       rightPriceScale: { borderVisible: false, scaleMargins: isDaily ? { top: 0.12, bottom: 0.22 } : { top: 0.03, bottom: 0.03 } },
-      // Intraday: the time axis is locked to the whole session, 9:30–4:30 ET (no horizontal zoom/scroll).
+      // Intraday: the time axis is locked to the whole session, 9:30–4:00 ET (no horizontal zoom/scroll).
       timeScale: { borderVisible: false, timeVisible: !isDaily, secondsVisible: false, rightOffset: isDaily ? 4 : 0 },
       handleScroll: isDaily,
       handleScale: isDaily,
@@ -214,9 +214,11 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
         },
       ];
     }
-    // Empty slots after the last bar up to 4:30 PM, so the full session is always on screen.
-    const sessionEnd = anchor + 7 * 3600;
+    // Empty slots after the last bar up to the last slot before 4:00 PM, so the full session is always on screen
+    // and the candles fill the width; later only for the 4:00 print or a trade after the close.
     const step = Math.max(minutes, 1) * 60;
+    const lastTrade = Math.max(0, ...data.entries.map((e) => e.time + shift), ...(data.exits ?? []).map((x) => x.time + shift));
+    const sessionEnd = Math.max(anchor + 390 * 60 - step, lastTrade);
     const whitespace: { time: UTCTimestamp }[] = [];
     if (!isDaily) {
       for (let t = (bars[bars.length - 1]?.time ?? anchor - step) + step; t <= sessionEnd; t += step) whitespace.push({ time: t as UTCTimestamp });
@@ -546,7 +548,7 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
     const saved = viewRef.current;
     if (isDaily && saved && saved.tf === tf && saved.range) chart.timeScale().setVisibleLogicalRange(saved.range);
     else if (isDaily) chart.timeScale().fitContent();
-    // fitContent ignores trailing empty slots; span every slot from 9:30 to 4:30 explicitly.
+    // fitContent ignores trailing empty slots; span every slot of the session explicitly.
     else chart.timeScale().setVisibleLogicalRange({ from: -0.5, to: bars.length + whitespace.length - 0.5 });
     relayout();
     return () => {
