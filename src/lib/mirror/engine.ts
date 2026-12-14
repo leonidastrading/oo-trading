@@ -654,7 +654,7 @@ async function tpSync(s: MirrorState, log: Logger, c: MirrorConfig, acct: Tradin
   const t = s.tp?.[sym];
   if (!t) return true;
   if (t.dry || !t.id) return false;
-  type O = { status?: string; filledQuantity?: number; orderActivityCollection?: { executionLegs?: { price?: number; quantity?: number }[] }[] };
+  type O = { status?: string; statusDescription?: string; filledQuantity?: number; orderActivityCollection?: { executionLegs?: { price?: number; quantity?: number }[] }[] };
   let o: O | null;
   try {
     o = (await schwabOrder<O>("GET", `/trader/v1/accounts/${acct.hash}/orders/${t.id}`)).data;
@@ -676,6 +676,8 @@ async function tpSync(s: MirrorState, log: Logger, c: MirrorConfig, acct: Tradin
   const st = String(o?.status ?? "");
   // Only a final status ends it: anything else (PENDING_ACKNOWLEDGEMENT, AWAITING_..., UNKNOWN) may still fill.
   if (ENDED_STATUSES.has(st)) {
+    // Ended at Schwab's end, not by a cancel of the mirror's (e.g. rejected): say so, it's re-placed if still wanted.
+    if (!cancelling && st !== "FILLED") log.add(`Take-profit ${tpLabel(t)} (Schwab order ${t.id}) ended at Schwab: ${st}${o?.statusDescription ? ` (${o.statusDescription})` : ""}`, "warn");
     delete s.tp![sym];
     s.tpPlaced = (s.tpPlaced ?? []).filter((x) => x.replace(/^~/, "") !== t.id);
     return true;
