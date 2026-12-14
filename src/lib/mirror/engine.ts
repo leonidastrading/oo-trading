@@ -20,7 +20,6 @@ import {
   diffPositions,
   emptyLegs,
   legHer,
-  type LegKey,
   legKeys,
   isBuyish,
   legTarget,
@@ -155,10 +154,9 @@ export interface MirrorState {
   stopTp?: boolean;
   /** Those take-profits now at Schwab, one per symbol. */
   tp?: Record<string, TpOrder>;
-  /** Legs a take-profit closed while she still held: not opened again until her position changes (leg → hers then). */
+  /** Legs whose take-profit filled while she still held: no take-profit on them until her position changes (leg → hers then). The leg itself follows her as usual. */
   tpHold?: Record<string, number>;
-  /** Legs whose take-profit part-filled while she was still in: the rest of the limit is cancelled and the leg
-   *  closed at market (leg → her stop price), then the leg waits like tpHold. */
+  /** No longer used (dropped on the next take-profit cancel-all). */
   tpRest?: Record<string, number>;
 }
 
@@ -617,34 +615,14 @@ async function tpFilled(s: MirrorState, log: Logger, c: MirrorConfig, t: TpOrder
   const px = avg ?? t.price;
   log.add(`Take-profit filled: ${t.side.replace(/_/g, " ")} ${delta} ${t.symbol} @ ${px} (A-book stop ${t.price.toFixed(2)}) · Schwab order ${t.id}`, "trade");
   const fillAt = s.lastFillAt[t.symbol] ?? null;
-  await recordTrade({ at: Date.now(), checked: true, side: t.side === "SELL" ? "SELL" : "BUY", instruction: t.side, symbol: t.symbol, shares: delta, price: px, dry: false, leg: t.leg, why: `take-profit at A-book stop ${t.price.toFixed(2)}`, orderId: t.id, herSymbol: t.symbol, herPrice: t.price, herFillAt: fillAt !== null && Date.now() - fillAt < 60_000 ? fillAt : null, herAccount: herAccountLabel(c) });
+  await recordTrade({ at: Date.now(), checked: true, side: t.side === "SELL" ? "SELL" : "BUY", instruction: t.side, symbol: t.symbol, shares: delta, price: px, dry: false, leg: t.leg, why: `take-profit at A-book stop ${t.price.toFixed(2)}`, orderId: t.id, herSymbol: t.symbol, herPrice: t.price, herFillAt: fillAt !== null && Date.now() - fillAt < 10_000 ? fillAt : null, herAccount: herAccountLabel(c) });
   const herSym = legHer(t.leg);
-  // Closed while she is still in (her stop hasn't filled): don't buy it back until her position changes.
-  if (!(s.legs[t.leg] > 0) && s.her && (s.her[herSym] ?? 0) !== 0) (s.tpHold ??= {})[t.leg] = s.her[herSym];
-  // Only part of it filled: the take-profit is hit, so the rest of the leg goes too (see tpFinish).
-  else if (s.legs[t.leg] > 0) (s.tpRest ??= {})[t.leg] = t.price;
-}
-
-/**
- * A take-profit that part-filled: cancel what's left of the limit (confirmed), close the rest of the leg at market,
- * and keep the leg closed until her position changes (as after a full fill). False = couldn't confirm the cancel.
- */
-async function tpFinish(ctx: Ctx, leg: string, positions: Positions, u: Universe): Promise<boolean> {
-  const { s, log, c, mode } = ctx;
-  const stop = s.tpRest?.[leg];
-  if (stop === undefined) return true;
-  const { symbol, short } = legTarget(leg as LegKey, s.direction, u);
-  if (s.tp?.[symbol]?.leg === leg && !(await tpCancel(s, log, c, symbol, "part of it filled at the A-book stop: the rest goes at market"))) return false;
-  delete s.tpRest![leg];
-  const her = legHer(leg);
-  const herPos = positions[her] ?? 0;
-  const left = s.legs[leg] ?? 0;
-  const herSide = Math.max(0, leg.endsWith("+") ? herPos : -herPos);
-  if (left > 0 && herSide > 0 && mode !== "approve") {
-    await execute(ctx, { leg: leg as LegKey, short, symbol, herShares: herSide, herSymbol: her, was: herSide, is: herSide, side: short ? "BUY_TO_COVER" : "SELL", open: false, shares: left, why: `take-profit rest at market (A-book stop ${stop.toFixed(2)} part filled)` }, stop, mode, null);
+  // Filled while she is still in (her stop hasn't filled): the check buys it back to match her, and this position
+  // gets no take-profit again until her position changes (so it can't fill, re-buy, fill again at the same price).
+  if (s.her && (s.her[herSym] ?? 0) !== 0) {
+    (s.tpHold ??= {})[t.leg] = s.her[herSym];
+    log.add(`Take-profit filled before the A-book's stop: if the A-book is still in, the check matches her again; no take-profit on this ${t.symbol} position until the A-book changes it`, "warn");
   }
-  if (!(s.legs[leg] > 0) && herSide > 0) (s.tpHold ??= {})[leg] = herPos;
-  return true;
 }
 
 /** Read one take-profit at Schwab: book any new fill; true once it is no longer working (and it's dropped). */
@@ -749,16 +727,12 @@ async function tpReconcile(ctx: Ctx, positions: Positions, herOpen: HerOpenOrder
         log.add(`Take-profit check for ${sym} failed: ${(e as Error).message}`, "error");
         continue;
       }
-      if (have.leg in (s.tpRest ?? {})) {
-        await tpFinish(ctx, have.leg, positions, u);
-        continue;
-      }
     }
     const h = s.tp[sym];
     const x = w[sym];
     if (h && x && h.side === x.side && Math.abs(h.price - x.price) < 0.005 && h.shares - h.filled === x.shares) continue;
     if (h) {
-      if (!(await tpCancel(s, log, c, sym, x ? `A-book stop is now ${x.price.toFixed(2)} for ${x.shares} of mine` : on ? "no stop of the A-book's under this position now" : "take-profit off for now"))) continue;
+      if (!(await tpCancel(s, log, c, sym, x ? `A-book stop is now ${x.price.toFixed(2)} for ${x.shares} of mine` : on ? (h.leg in (s.tpHold ?? {}) ? "it filled before the A-book's stop: none on this position until the A-book changes it" : "no stop of the A-book's under this position now") : "take-profit off for now"))) continue;
       w = want();
     }
     const y = w[sym];
@@ -778,8 +752,6 @@ async function tpReconcile(ctx: Ctx, positions: Positions, herOpen: HerOpenOrder
       log.add(`Take-profit refused (${tpLabel(y)}): ${isAuthError(e) ? "Schwab login expired, reconnect in Settings" : (e as Error).message}`, "error");
     }
   }
-  // Part fills booked elsewhere (e.g. while cancelling it before another order).
-  for (const leg of Object.keys(s.tpRest ?? {})) await tpFinish(ctx, leg, positions, u);
 }
 
 /** For the quick check: true when the take-profits at Schwab match her stops (nothing to place, move or cancel). */
@@ -787,7 +759,6 @@ function tpInStep(s: MirrorState, mode: MirrorMode, positions: Positions, herOpe
   const w = tpActive(s, mode) ? wantTakeProfits(positions, herOpen, s.legs, s.direction, u, s.tpHold ?? {}) : {};
   const have = s.tp ?? {};
   const keys = new Set([...Object.keys(have), ...Object.keys(w)]);
-  if (Object.keys(s.tpRest ?? {}).length) return false;
   for (const k of keys) {
     const h = have[k];
     const x = w[k];
@@ -925,7 +896,7 @@ async function reconcile(ctx: Ctx, positions: Positions, prices: Record<string, 
   const noOpens = pastCutoff(sessionNow(), s.cutoff) || outsideEntryWindow(sessionNow(), s.entryWindow);
   const queued = mode === "approve" ? new Set((await loadPending()).map((p) => p.intent.leg)) : new Set<string>();
   for (const leg of legKeys(u)) {
-    if (touched.has(leg) || queued.has(leg) || (s.legRetryAt[leg] ?? 0) > Date.now() || leg in (s.tpHold ?? {}) || leg in (s.tpRest ?? {})) continue;
+    if (touched.has(leg) || queued.has(leg) || (s.legRetryAt[leg] ?? 0) > Date.now()) continue;
     const her = legHer(leg);
     const held = s.legs[leg] ?? 0;
     const want = legShouldHold(leg, positions[her] ?? 0, held, s.legEntry[leg], proportional, ctx.sizing.mode === "multiplier" ? ctx.sizing.multiplier : undefined);
@@ -962,13 +933,13 @@ async function inStep(): Promise<boolean> {
   const u = universeOf(s);
   const { positions, orders } = await herTarget(c, u.symbols);
   if (u.symbols.some((sym) => (positions[sym] ?? 0) !== (s.her?.[sym] ?? 0))) return false;
-  if ((s.stopTp || Object.keys(s.tp ?? {}).length || Object.keys(s.tpRest ?? {}).length) && !tpInStep(s, modeOf(s, c), positions, orders, u)) return false;
+  if ((s.stopTp || Object.keys(s.tp ?? {}).length) && !tpInStep(s, modeOf(s, c), positions, orders, u)) return false;
   const sizing = sizingOf(s, c);
   const proportional = sizing.mode === "shares" || sizing.mode === "fixed_dollars";
   // Buys the check wouldn't place anyway (after the cutoff, or in approve mode) don't count as out of step.
   const noBuys = pastCutoff(sessionNow(), s.cutoff) || outsideEntryWindow(sessionNow(), s.entryWindow) || modeOf(s, c) === "approve";
   return legKeys(u).every((leg) => {
-    if ((s.legRetryAt?.[leg] ?? 0) > Date.now() || leg in (s.tpHold ?? {})) return true;
+    if ((s.legRetryAt?.[leg] ?? 0) > Date.now()) return true;
     const held = s.legs[leg] ?? 0;
     const w = legShouldHold(leg, positions[legHer(leg)] ?? 0, held, s.legEntry?.[leg], proportional, sizing.mode === "multiplier" ? sizing.multiplier : undefined);
     if (w.target === null || w.target === held) return true;
@@ -1100,7 +1071,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron", h
         const side = Math.max(0, leg.endsWith("+") ? p : -p);
         e.peak = Math.max(e.peak ?? 0, side);
       }
-      // A leg a take-profit closed while she stayed in opens again only once her position changes.
+      // A leg whose take-profit filled while she stayed in gets one again only once her position changes.
       for (const [leg, was] of Object.entries(s.tpHold ?? {})) if ((positions[legHer(leg)] ?? 0) !== was) delete s.tpHold![leg];
       const d = diffPositions(s.her, positions, s.legs, s.direction, u);
       if (d.baselined.length) log.add(`Baseline recorded (no trade): ${d.baselined.map((x) => `${x} ${positions[x] ?? 0}`).join(", ")}`);
@@ -1196,7 +1167,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron", h
       // lock for her next fill as soon as its own order is out.
       await fixLots(newFills);
       if (marketSession(sessionNow()) !== "closed") await reconcile(ctx, positions, prices, u, touched, proportional, source === "cron");
-      if (s.stopTp || Object.keys(s.tp ?? {}).length || Object.keys(s.tpRest ?? {}).length) await tpReconcile(ctx, positions, herOpen, u);
+      if (s.stopTp || Object.keys(s.tp ?? {}).length) await tpReconcile(ctx, positions, herOpen, u);
       s.her = { ...positions };
       for (const k of Object.keys(s.her)) if (!u.symbols.includes(k)) delete s.her[k];
       status(`Running: ${s.direction} A-book trades (${mode.replace("_", " ")})`, "info");

@@ -804,6 +804,10 @@ describe("take-profit rows pair only with her stop filling", () => {
     expect(r.why).toMatch(/A-book stop didn't fill/);
     expect(pairWithHer(r, [old], "invert").why).toBe(r.why);
   });
+  it("her exit 44 s before (the one before this position): not paired", () => {
+    const r = pairWithHer(tp, [{ ...old, at: at - 44_100, price: 47.33 }], "invert");
+    expect(r.herFillAt).toBeNull();
+  });
   it("her stop filling a second before: paired and timed", () => {
     const r = pairWithHer(tp, [old, { ...old, at: at - 800, price: 47.21, orderId: "b" }], "invert");
     expect(r.herFillAt).toBe(at - 800);

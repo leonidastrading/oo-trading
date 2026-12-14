@@ -1082,12 +1082,12 @@ export const isTakeProfit = (t: { why: string }) => /^take-profit/.test(t.why);
 
 /**
  * My trade paired with her fill (see herOrderFor), for the fills table. A catch-up isn't timed. A take-profit pairs
- * only with an exit of hers within a minute of it (her stop filling); otherwise her stop didn't fill: it keeps her
+ * only with an exit of hers within 10 s of it (her stop filling); otherwise her stop didn't fill: it keeps her
  * stop price, isn't timed, and says so.
  */
 export function pairWithHer<T extends MirrorTrade>(t: T, fills: HerFillRow[], dir: Direction): T {
   const m = herOrderFor(t, fills, dir);
-  if (isTakeProfit(t) && (!m || Math.abs(m.at - t.at) > 60_000)) {
+  if (isTakeProfit(t) && (!m || Math.abs(m.at - t.at) > 10_000)) {
     return /didn't fill/.test(t.why) ? { ...t, herFillAt: null } : { ...t, herFillAt: null, why: `${t.why}; A-book stop didn't fill` };
   }
   if (!m) return t;
