@@ -42,6 +42,7 @@ import {
   accountDayPl,
   takeProfitOrder,
   tpSame,
+  tpSideDropped,
   nearStop,
   type HerOpenOrder,
   type FillDiff,
@@ -767,6 +768,14 @@ describe("stop at her profit target", () => {
     const oco = takeProfitOrder({ symbol: "TQQQ", side: "BUY_TO_COVER", price: 44.5, stopPx: 47.25, shares: 30 }) as { orderStrategyType: string; childOrderStrategies: { orderType: string }[] };
     expect(oco.orderStrategyType).toBe("OCO");
     expect(oco.childOrderStrategies.map((c) => c.orderType)).toEqual(["LIMIT", "STOP"]);
+  });
+  it("bracket ending: one side gone, the other unchanged", () => {
+    const h = { side: "BUY_TO_COVER" as const, price: 43.83, stopPx: 44.83, shares: 100, filled: 0 };
+    expect(tpSideDropped(h, { side: "BUY_TO_COVER", price: 43.83, stopPx: null, shares: 100 })).toBe(true);
+    expect(tpSideDropped(h, { side: "BUY_TO_COVER", price: null, stopPx: 44.83, shares: 100 })).toBe(true);
+    expect(tpSideDropped(h, { side: "BUY_TO_COVER", price: 43.5, stopPx: null, shares: 100 })).toBe(false);
+    expect(tpSideDropped(h, { side: "BUY_TO_COVER", price: 43.83, stopPx: null, shares: 60 })).toBe(false);
+    expect(tpSideDropped({ ...h, stopPx: null }, { side: "BUY_TO_COVER", price: 43.83, stopPx: null, shares: 100 })).toBe(false);
   });
   it("same order: prices and the shares left", () => {
     expect(tpSame({ side: "SELL", price: 44.5, stopPx: 47.25, shares: 30, filled: 0 }, { side: "SELL", price: 44.5, stopPx: 47.25, shares: 30 })).toBe(true);

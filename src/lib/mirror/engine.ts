@@ -72,6 +72,7 @@ import {
   takeProfitOrder,
   wantTakeProfits,
   tpSame,
+  tpSideDropped,
   type TpKinds,
   type HerOpenOrder,
   type TpWant,
@@ -189,6 +190,8 @@ export interface TpOrder {
   targetId?: string | null;
   /** The OCO's two orders at Schwab (from its first read), cancelled one by one too. */
   kids?: string[];
+  /** When its wanted form lost one side (her bracket ending): kept as is for TP_DROP_GRACE_MS. */
+  dropAt?: number;
   at: number;
   dry: boolean;
 }
@@ -847,6 +850,11 @@ async function tpReconcile(ctx: Ctx, positions: Positions, herOpen: HerOpenOrder
     const h = s.tp[sym];
     const x = w[sym];
     if (h && x && tpSame(h, x)) continue;
+    // Her bracket is ending (one side gone, her exit fill is a moment away): keep the OCO a few seconds.
+    if (h && x && tpSideDropped(h, x)) {
+      h.dropAt ??= Date.now();
+      if (Date.now() - h.dropAt < TP_DROP_GRACE_MS) continue;
+    }
     if (h) {
       if (!(await tpCancel(s, log, c, sym, x ? `now ${tpPrices(x)} for ${x.shares} of mine (${tpAt(x)})` : on ? "no resting exit of the A-book's on this position now" : "resting exits off for now"))) continue;
       w = want();
@@ -883,10 +891,13 @@ function tpInStep(s: MirrorState, mode: MirrorMode, positions: Positions, herOpe
   for (const k of keys) {
     const h = have[k];
     const x = w[k];
-    if (!h || !x || !tpSame(h, x)) return false;
+    if (!h || !x || (!tpSame(h, x) && !(tpSideDropped(h, x) && Date.now() - (h.dropAt ?? 0) < TP_DROP_GRACE_MS))) return false;
   }
   return true;
 }
+
+/** How long an OCO whose A-book bracket is ending stays as it is before it's swapped for the one side left. */
+const TP_DROP_GRACE_MS = 5_000;
 
 /** Final Schwab order statuses; any other status may still fill. */
 const ENDED_STATUSES = new Set(["FILLED", "CANCELED", "REJECTED", "EXPIRED", "REPLACED"]);

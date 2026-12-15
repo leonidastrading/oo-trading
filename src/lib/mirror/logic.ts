@@ -706,6 +706,17 @@ export function tpSame(h: Pick<TpWant, "side" | "price" | "shares"> & { stopPx?:
 }
 
 /**
+ * An OCO at Schwab whose wanted form just lost one side, the other side unchanged: what happens as her bracket
+ * ends (her stop fires and Alpaca cancels her profit target, or the other way round). Her exit fill follows in
+ * a moment, so the OCO is kept for a few seconds instead of being swapped for a single order.
+ */
+export function tpSideDropped(h: Pick<TpWant, "side" | "price" | "shares"> & { stopPx?: number | null; filled: number }, x: Pick<TpWant, "side" | "price" | "shares"> & { stopPx?: number | null }): boolean {
+  if (h.price == null || h.stopPx == null || h.side !== x.side || h.shares - h.filled !== x.shares) return false;
+  const near = (a: number, b: number | null | undefined) => b != null && Math.abs(a - b) < 0.005;
+  return (x.stopPx == null && near(h.price, x.price)) || (x.price == null && near(h.stopPx, x.stopPx));
+}
+
+/**
  * The Schwab order for one position's resting exit: a day limit (take-profit), a day stop, or both as one OCO
  * (one fills, Schwab cancels the other). Regular session only.
  */
