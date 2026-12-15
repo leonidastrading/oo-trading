@@ -14,10 +14,18 @@ export function MirrorFillHistory() {
   const [err, setErr] = useState<string | null>(null);
   const [kind, setKind] = useState<"live" | "dry" | "all">("live");
   useEffect(() => {
-    fetch("/api/mirror/history", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((j: { days?: FillDay[] }) => setDays(j.days ?? []))
-      .catch(() => setErr("Couldn't load the fill history"));
+    // Today's row is saved by the P/L view as it refreshes: reload it every minute (Redis only, no broker calls).
+    const load = () =>
+      fetch("/api/mirror/history", { cache: "no-store" })
+        .then((r) => r.json())
+        .then((j: { days?: FillDay[] }) => {
+          setDays(j.days ?? []);
+          setErr(null);
+        })
+        .catch(() => setErr("Couldn't load the fill history"));
+    load();
+    const id = setInterval(load, 60_000);
+    return () => clearInterval(id);
   }, []);
   const rows = useMemo(() => (days ?? []).filter((d) => kind === "all" || d.dry === (kind === "dry")), [days, kind]);
   // Totals per account copied from.
@@ -167,7 +175,7 @@ export function MirrorFillHistory() {
             (I bought higher or sold lower than the A-book did), − = I got a better price. Delay = A-book fill to my order, for trades answering a fill of the A-book&apos;s; catch-ups (the minute check fixing a
             position) aren&rsquo;t timed. &ldquo;Copied
             from&rdquo; is the A-book Alpaca account at the time; trades from before accounts were recorded were all the A-book paper
-            account. ≈ = partly estimated (trades in the opposite ETF).
+            account. ≈ = estimated: a day the fills table never priced (from the quote when my order was sent), or trades in the opposite ETF.
           </div>
         </>
       )}

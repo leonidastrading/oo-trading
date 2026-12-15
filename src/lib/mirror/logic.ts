@@ -827,6 +827,22 @@ export interface FillDay {
   estimated: boolean;
 }
 
+/**
+ * The fill history rows: a day saved by the P/L view (each of my real Schwab fills against the A-book fill it
+ * answered) always wins. A day only the trade log has is a rough guess, marked estimated: the log keeps the
+ * quote when my order was sent, not my fill. Rows saved before v2 timed catch-ups against an old fill: the log
+ * wins over those while it still has the day.
+ */
+export function mergeFillDays(computed: FillDay[], saved: FillDay[]): FillDay[] {
+  const rows = new Map(computed.map((d) => [fillDayKey(d), { ...d, estimated: d.estimated || d.matched > 0 }]));
+  for (const d of saved) {
+    if (!d?.date) continue;
+    const k = fillDayKey(d);
+    if (d.v === 2 || !rows.has(k)) rows.set(k, d);
+  }
+  return [...rows.values()].sort((a, b) => (a.date === b.date ? a.account.localeCompare(b.account) : b.date.localeCompare(a.date)));
+}
+
 /** Which of her accounts a trade was copied from. */
 export const tradeAccount = (t: Pick<MirrorTrade, "herAccount">) => t.herAccount ?? OLD_HER_ACCOUNT;
 

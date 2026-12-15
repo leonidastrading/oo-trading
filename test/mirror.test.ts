@@ -33,6 +33,7 @@ import {
   addsFor,
   fillDiff,
   fillDays,
+  mergeFillDays,
   wantTakeProfits,
   dayAccounts,
   hopSegments,
@@ -42,6 +43,7 @@ import {
   nearStop,
   type HerOpenOrder,
   type FillDiff,
+  type FillDay,
   herSymbolsPnl,
   sellShares,
   sizeBuy,
@@ -632,6 +634,25 @@ describe("her shares × N is a fixed target", () => {
     expect(legShouldHold("SQQQ+", 1000, 161, undefined, false, 0.1).target).toBe(100);
     expect(legShouldHold("SQQQ+", 1040, 0, undefined, false, 0.1).target).toBe(104);
     expect(legShouldHold("SQQQ+", 0, 50, undefined, false, 0.1).target).toBe(0);
+  });
+});
+
+describe("mergeFillDays", () => {
+  const row = (o: Partial<FillDay>): FillDay => ({ date: "2026-12-15", account: "Paper …ZZF4", dry: false, trades: 10, shares: 1000, matched: 10, matchedShares: 1000, slippage: 0, centsPerShare: 0, worst: null, avgDelaySec: null, maxDelaySec: null, estimated: false, v: 2, ...o });
+  it("the saved exact row wins even when the trade log has more trades that day", () => {
+    const log = row({ trades: 11, slippage: 149, centsPerShare: 21.29, worst: 80, maxDelaySec: 280.2 });
+    const exact = row({ slippage: -1.35, maxDelaySec: 3 });
+    const [d] = mergeFillDays([log], [exact]);
+    expect(d.slippage).toBe(-1.35);
+    expect(d.maxDelaySec).toBe(3);
+  });
+  it("a day only the log has is marked estimated; old saved rows lose to the log", () => {
+    const [d] = mergeFillDays([row({ slippage: 5 })], []);
+    expect(d.estimated).toBe(true);
+    const [e] = mergeFillDays([row({ slippage: 5 })], [row({ slippage: 9, v: undefined })]);
+    expect(e.slippage).toBe(5);
+    const [f] = mergeFillDays([], [row({ date: "2026-12-01", slippage: 9, v: undefined })]);
+    expect(f.slippage).toBe(9);
   });
 });
 

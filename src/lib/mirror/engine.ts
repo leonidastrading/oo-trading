@@ -65,6 +65,7 @@ import {
   multTarget,
   entryStart,
   fillDays,
+  mergeFillDays,
   fillDayKey,
   nearStop,
   takeProfitOrder,
@@ -2085,21 +2086,13 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
 
 /**
  * Every day's fills, hers vs mine, newest first: one row per day, account copied from and live / dry run.
- * Days still in the trade ledger are computed from it; a summary saved by the P/L view (exact pairing with
- * her fills) wins unless the ledger has more trades that day, and keeps days the ledger has already dropped.
+ * The summary saved by the P/L view (my real fills against the A-book's, the same numbers as its fills table)
+ * wins; days only the trade ledger has are estimated from it (see mergeFillDays).
  */
 export async function mirrorFillHistory(): Promise<FillDay[]> {
   const computed = fillDays((await loadTrades()).map((t) => ({ ...t, diff: fillDiff(t) })), etDate);
   const saved = (await store().hgetall<FillDay | string>(K.fillDays).catch(() => null)) ?? {};
-  const rows = new Map(computed.map((d) => [fillDayKey(d), d]));
-  for (const [k, v] of Object.entries(saved)) {
-    const d = typeof v === "string" ? (JSON.parse(v) as FillDay) : v;
-    // The saved one has the exact pairing, unless trades came after it was saved (then the ledger is newer).
-    // Rows saved before v2 timed catch-up trades against an old fill of hers: the ledger wins while it has the day.
-    const led = rows.get(k);
-    if (d?.date && d.trades >= (led?.trades ?? 0) && (d.v === 2 || !led)) rows.set(k, d);
-  }
-  return [...rows.values()].sort((a, b) => (a.date === b.date ? a.account.localeCompare(b.account) : b.date.localeCompare(a.date)));
+  return mergeFillDays(computed, Object.values(saved).map((v) => (typeof v === "string" ? (JSON.parse(v) as FillDay) : v)));
 }
 
 /** Local testing only (MIRROR_ALPACA_MOCK=1): set the fake Alpaca positions, e.g. "TQQQ:100,SQQQ:-20" (and open orders). */
