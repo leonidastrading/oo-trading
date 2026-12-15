@@ -653,6 +653,11 @@ describe("looseFillFor (an OCO's fill under its child order)", () => {
 });
 
 describe("mergeFillDays", () => {
+  it("drops an unmatched-only row beside a real row that day", () => {
+    const base = { date: "2026-12-14", dry: false, shares: 100, matchedShares: 0, slippage: 0, centsPerShare: null, worst: null, avgDelaySec: null, maxDelaySec: null, estimated: false, v: 2 } as const;
+    const rows = mergeFillDays([], [{ ...base, account: "Paper", trades: 1, matched: 0 }, { ...base, account: "Paper …ZZF4", trades: 91, matched: 91 }]);
+    expect(rows.map((r) => r.account)).toEqual(["Paper …ZZF4"]);
+  });
   const row = (o: Partial<FillDay>): FillDay => ({ date: "2026-12-15", account: "Paper …ZZF4", dry: false, trades: 10, shares: 1000, matched: 10, matchedShares: 1000, slippage: 0, centsPerShare: 0, worst: null, avgDelaySec: null, maxDelaySec: null, estimated: false, v: 2, ...o });
   it("the saved exact row wins even when the trade log has more trades that day", () => {
     const log = row({ trades: 11, slippage: 149, centsPerShare: 21.29, worst: 80, maxDelaySec: 280.2 });

@@ -902,6 +902,10 @@ export function mergeFillDays(computed: FillDay[], saved: FillDay[]): FillDay[] 
     const k = fillDayKey(d);
     if (d.v === 2 || !rows.has(k)) rows.set(k, d);
   }
+  // A row with no trade matched to the A-book beside a real row that day (same mode) is a mirror fill that
+  // wasn't matched to its order when it was saved (e.g. Dec 14's 91-share take-profit), not a separate account.
+  const real = new Set([...rows.values()].filter((d) => d.matched > 0).map((d) => `${d.date}|${d.dry}`));
+  for (const [k, d] of rows) if (d.matched === 0 && real.has(`${d.date}|${d.dry}`)) rows.delete(k);
   return [...rows.values()].sort((a, b) => (a.date === b.date ? a.account.localeCompare(b.account) : b.date.localeCompare(a.date)));
 }
 
