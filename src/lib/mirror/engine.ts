@@ -480,6 +480,8 @@ interface Ctx {
   mode: MirrorMode;
   /** Step times so far in this check (saved on each trade it places). */
   hops?: Hops;
+  /** Schwab orders sent in this check, by symbol: a resting exit waits for that order to fill. */
+  sent?: Record<string, string>;
 }
 
 /**
@@ -591,6 +593,7 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     try {
       const r = await schwabOrder("POST", `/trader/v1/accounts/${acct.hash}/orders`, order);
       orderId = r.orderId ?? null;
+      if (orderId) (ctx.sent ??= {})[intent.symbol] = orderId;
       accepted = Date.now();
       log.add(`Sent ${intent.side} ${shares} ${intent.symbol} ${how} · Schwab order ${r.orderId ?? "(no id)"} · account ••${acct.last4} · leg ${intent.leg}; ${intent.why}`, "trade");
     } catch (e) {
@@ -823,6 +826,21 @@ async function tpBeforeOrder(ctx: Ctx, sym: string, closing: boolean, herFillAt:
   return tpCancel(ctx.s, ctx.log, ctx.c, sym, closing ? "the A-book is out, the rest goes at market" : "re-placed after this order");
 }
 
+/** Wait up to ~2 s for a Schwab order to fill. True = filled; false = still working, ended unfilled, or unreadable. */
+async function orderFilled(acct: TradingAccount, id: string): Promise<boolean> {
+  for (let i = 0; i < 10; i++) {
+    try {
+      const st = String((await schwabOrder<{ status?: string }>("GET", `/trader/v1/accounts/${acct.hash}/orders/${id}`)).data?.status ?? "");
+      if (st === "FILLED") return true;
+      if (ENDED_STATUSES.has(st)) return false;
+    } catch {
+      return false;
+    }
+    await sleep(200);
+  }
+  return false;
+}
+
 /** Bring the take-profits at Schwab in line with her stops: place, move, resize or cancel. */
 async function tpReconcile(ctx: Ctx, positions: Positions, herOpen: HerOpenOrder[], u: Universe): Promise<void> {
   const { s, log, c, mode } = ctx;
@@ -868,6 +886,13 @@ async function tpReconcile(ctx: Ctx, positions: Positions, herOpen: HerOpenOrder
     }
     try {
       acct ??= await tradingAccount();
+      // My order in this symbol just sent: Schwab rejects a resting exit for shares it doesn't hold yet
+      // ("may result in an oversold/overbought position"), so wait for that order to fill first.
+      const entry = ctx.sent?.[y.symbol];
+      if (entry && !(await orderFilled(acct, entry))) {
+        log.add(`Take-profit ${tpLabel(y)} waits: my ${y.symbol} order ${entry} hasn't filled yet (placed on the next check)`, "info");
+        continue;
+      }
       const r = await schwabOrder("POST", `/trader/v1/accounts/${acct.hash}/orders`, takeProfitOrder(y));
       s.tp[sym] = { id: r.orderId ?? null, symbol: y.symbol, leg: y.leg, side: y.side, price: y.price, stopPx: y.stopPx, shares: y.shares, filled: 0, stopId: y.stopId, targetId: y.targetId ?? null, at: Date.now(), dry: false };
       if (r.orderId) s.tpPlaced = [...(s.tpPlaced ?? []), r.orderId].slice(-100);
