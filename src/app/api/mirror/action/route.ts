@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { requireKv } from "@/lib/apiGuard";
-import { approvePending, clearHerAlpacaKeys, rejectPending, setHerAlpacaKeys, switchHerAlpaca, flattenAll, setCaps, setCutoff, setEntryWindow, setDirection, setExtLimit, setLegShares, setTickers, setMirrorMode, setStopTp, setMockPositions, setSizing } from "@/lib/mirror/engine";
+import { approvePending, clearHerAlpacaKeys, rejectPending, setHerAlpacaKeys, switchHerAlpaca, flattenAll, setCaps, setCutoff, setEntryWindow, setDirection, setExtLimit, setLegShares, setTickers, setMirrorMode, setStopTp,
+  setTargetStop, setMockPositions, setSizing } from "@/lib/mirror/engine";
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +40,8 @@ export async function POST(req: NextRequest) {
                     ? await setHerAlpacaKeys({ keyId: b.keyId, secret: b.secret, live: b.live })
                     : b.action === "stopTp"
                     ? await setStopTp(b.on)
+                    : b.action === "targetStop"
+                    ? await setTargetStop(b.on)
                     : b.action === "alpacaKeysClear"
                       ? await clearHerAlpacaKeys(b.slot)
                       : b.action === "alpacaUse"

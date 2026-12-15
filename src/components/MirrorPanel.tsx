@@ -749,12 +749,37 @@ function StopTakeProfit({ v, busy, run }: { v: MirrorView; busy: boolean; run: (
           a limit order of yours waits at Schwab at A-book stop price (A-book stop is your take-profit), moves when the A-book moves it, and goes to market if the A-book&apos;s stop fills and yours doesn&apos;t within 1 s. Invert, regular hours only.
         </span>
       </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-ink-2">Stop at A-book profit target:</span>
+        <div className="flex overflow-hidden rounded-lg border border-border text-xs">
+          {[false, true].map((on) => (
+            <button
+              key={String(on)}
+              disabled={busy || v.targetStop === on}
+              onClick={() =>
+                (!on ||
+                  confirm(
+                    "Turn on stop at A-book profit target? When the A-book has a profit-target limit (e.g. the take-profit half of its bracket), a stop order of yours waits at Schwab at the same price and follows it when the A-book moves it. A stop triggers when the price touches it, even if the A-book's limit doesn't fill: then you're out and stay out until the A-book's position changes. With take-profit at A-book stop on too, both go to Schwab as one OCO order (one fills, the other is cancelled).",
+                  )) &&
+                void run({ action: "targetStop", on }, on ? "Stop at A-book profit target is on" : "Stop at A-book profit target is off (any waiting orders cancelled)")
+              }
+              className={`px-2.5 py-1 ${v.targetStop === on ? "bg-accent text-page" : "text-ink-2"}`}
+            >
+              {on ? "On" : "Off"}
+            </button>
+          ))}
+        </div>
+        <span className="text-xs text-muted">
+          a stop order of yours waits at Schwab at the A-book&apos;s profit-target price (A-book profit target is your stop) and moves when the A-book moves it. Off: you exit at market after the A-book&apos;s target fills. Invert, regular hours only.
+        </span>
+      </div>
       {v.takeProfits.length > 0 && (
         <ul className="pl-3 text-xs">
           {v.takeProfits.map((t) => (
             <li key={t.symbol}>
               <span className="font-semibold">{t.dry ? "Dry run: " : "Waiting at Schwab: "}</span>
-              {t.side.replace(/_/g, " ")} {t.shares - t.filled} {t.symbol} limit {t.price.toFixed(2)}
+              {t.side.replace(/_/g, " ")} {t.shares - t.filled} {t.symbol} {[t.price != null ? `limit ${t.price.toFixed(2)}` : "", t.stopPx != null ? `stop ${t.stopPx.toFixed(2)}` : ""].filter(Boolean).join(" / ")}
+              {t.price != null && t.stopPx != null ? " (OCO)" : ""}
               {t.filled ? ` (${t.filled} filled)` : ""}
               <span className="text-muted">
                 {" "}

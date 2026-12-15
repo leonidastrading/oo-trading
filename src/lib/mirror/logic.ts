@@ -617,31 +617,51 @@ export interface HerOpenOrder {
   /** Alpaca order type (market, limit, stop, stop_limit, trailing_stop) and, for stops, the trigger price now. */
   type?: string;
   stop?: number | null;
+  /** Limit price (limit orders, e.g. the profit-target leg of her bracket). */
+  limit?: number | null;
 }
 
 const STOP_TYPES = new Set(["stop", "stop_limit", "trailing_stop"]);
 
-/** A take-profit limit of mine that should be waiting at Schwab: at her protective stop's price, closing my side. */
+/**
+ * The exit orders of mine that should be waiting at Schwab for one position (invert): a limit at her stop-loss's
+ * price (her stop is my take-profit) and / or a stop at her profit target's price (her target is my stop). With
+ * both, they go to Schwab as one OCO order, so only one can fill.
+ */
 export interface TpWant {
   symbol: string;
   leg: LegKey;
   side: "BUY_TO_COVER" | "SELL";
-  price: number;
+  /** My limit price (= her stop), or null for none. */
+  price: number | null;
+  /** My stop price (= her profit target), or null for none. */
+  stopPx: number | null;
   shares: number;
-  /** Her stop order it follows. */
+  /** Her stop order my limit follows ("" for none). */
   stopId: string;
+  /** Her profit-target order my stop follows. */
+  targetId?: string | null;
+}
+
+/** Which of her resting exit orders to copy: her stops (as my limits) and / or her profit targets (as my stops). */
+export interface TpKinds {
+  limit: boolean;
+  stop: boolean;
 }
 
 /**
- * Take-profits to keep at Schwab (invert only): for each position of hers with a protective stop (a sell stop under
- * her long, a buy stop over her short; usually the stop half of her OCO), a limit order closing the mirror's
- * opposite position at the same price. Her stop is my take-profit. With several stops, the nearest one (it
- * triggers first), sized by its share of her position; the next one follows once it has filled. `hold` = legs a
- * take-profit already closed while she stayed in: none for those.
+ * Resting exit orders to keep at Schwab (invert only), for each position of hers the mirror holds a leg of:
+ * - `limit`: her protective stop (a sell stop under her long, a buy stop over her short; usually the stop half of
+ *   her bracket / OCO) becomes a limit order closing my opposite position at the same price: my take-profit.
+ * - `stop`: her profit-target limit (a sell limit over her long, a buy limit under her short) becomes a stop order
+ *   of mine at the same price. It triggers on a touch, even if her limit doesn't fill.
+ * With several of a kind, the nearest one (it triggers first), sized by its share of her position; the next one
+ * follows once it has filled. With both kinds, the smaller size (they're one OCO order). `hold` = legs a resting
+ * order already closed while she stayed in: none for those.
  */
-export function wantTakeProfits(her: Positions, orders: HerOpenOrder[], legs: Legs, dir: Direction, u: Universe, hold: Record<string, unknown> = {}): Record<string, TpWant> {
+export function wantTakeProfits(her: Positions, orders: HerOpenOrder[], legs: Legs, dir: Direction, u: Universe, hold: Record<string, unknown> = {}, kinds: TpKinds = { limit: true, stop: false }): Record<string, TpWant> {
   const out: Record<string, TpWant> = {};
-  if (dir !== "invert") return out;
+  if (dir !== "invert" || (!kinds.limit && !kinds.stop)) return out;
   for (const sym of u.symbols) {
     const pos = her[sym] ?? 0;
     if (!pos) continue;
@@ -649,21 +669,52 @@ export function wantTakeProfits(her: Positions, orders: HerOpenOrder[], legs: Le
     const held = legs[leg] ?? 0;
     if (!(held > 0) || leg in hold) continue;
     const exitSide = pos > 0 ? "sell" : "buy";
-    const stops = orders.filter((o) => o.symbol.toUpperCase() === sym && o.side.toLowerCase() === exitSide && STOP_TYPES.has(String(o.type ?? "").toLowerCase()) && (o.stop ?? 0) > 0 && o.qty - o.filled > 0);
-    if (!stops.length) continue;
-    const near = stops.reduce((a, b) => ((pos > 0 ? (b.stop ?? 0) > (a.stop ?? 0) : (b.stop ?? 0) < (a.stop ?? 0)) ? b : a));
-    const left = near.qty - near.filled;
-    const shares = left >= Math.abs(pos) ? held : Math.floor((held * left) / Math.abs(pos));
+    const exits = orders.filter((o) => o.symbol.toUpperCase() === sym && o.side.toLowerCase() === exitSide && o.qty - o.filled > 0);
+    const sizeOf = (o: HerOpenOrder) => {
+      const left = o.qty - o.filled;
+      return left >= Math.abs(pos) ? held : Math.floor((held * left) / Math.abs(pos));
+    };
+    // Her stop: under her long / over her short, the highest / lowest triggers first.
+    const stops = kinds.limit ? exits.filter((o) => STOP_TYPES.has(String(o.type ?? "").toLowerCase()) && (o.stop ?? 0) > 0) : [];
+    const near = stops.length ? stops.reduce((a, b) => ((pos > 0 ? (b.stop ?? 0) > (a.stop ?? 0) : (b.stop ?? 0) < (a.stop ?? 0)) ? b : a)) : null;
+    // Her profit target: over her long / under her short, the lowest / highest fills first.
+    const targets = kinds.stop ? exits.filter((o) => String(o.type ?? "").toLowerCase() === "limit" && (o.limit ?? 0) > 0) : [];
+    const tgt = targets.length ? targets.reduce((a, b) => ((pos > 0 ? (b.limit ?? 0) < (a.limit ?? 0) : (b.limit ?? 0) > (a.limit ?? 0)) ? b : a)) : null;
+    const sizes = [near, tgt].filter((o): o is HerOpenOrder => !!o).map(sizeOf);
+    if (!sizes.length) continue;
+    const shares = Math.min(...sizes);
     if (!(shares > 0)) continue;
     const t = legTarget(leg, dir, u);
-    out[sym] = { symbol: t.symbol, leg, side: t.short ? "BUY_TO_COVER" : "SELL", price: Math.round((near.stop ?? 0) * 100) / 100, shares, stopId: near.id };
+    out[sym] = {
+      symbol: t.symbol,
+      leg,
+      side: t.short ? "BUY_TO_COVER" : "SELL",
+      price: near ? Math.round((near.stop ?? 0) * 100) / 100 : null,
+      stopPx: tgt ? Math.round((tgt.limit ?? 0) * 100) / 100 : null,
+      shares,
+      stopId: near?.id ?? "",
+      targetId: tgt?.id ?? null,
+    };
   }
   return out;
 }
 
-/** The Schwab order for a take-profit: a day limit order in the regular session. */
-export function takeProfitOrder(w: Pick<TpWant, "symbol" | "side" | "price" | "shares">) {
-  return { orderType: "LIMIT", session: "NORMAL", duration: "DAY", orderStrategyType: "SINGLE", price: w.price.toFixed(2), orderLegCollection: [{ instruction: w.side, quantity: w.shares, instrument: { symbol: w.symbol, assetType: "EQUITY" } }] };
+/** Same order at Schwab as wanted: nothing to place, move or resize. */
+export function tpSame(h: Pick<TpWant, "side" | "price" | "shares"> & { stopPx?: number | null; filled: number }, x: Pick<TpWant, "side" | "price" | "shares"> & { stopPx?: number | null }): boolean {
+  const px = (a: number | null | undefined, b: number | null | undefined) => (a ?? null) === null ? (b ?? null) === null : (b ?? null) !== null && Math.abs((a as number) - (b as number)) < 0.005;
+  return h.side === x.side && px(h.price, x.price) && px(h.stopPx, x.stopPx) && h.shares - h.filled === x.shares;
+}
+
+/**
+ * The Schwab order for one position's resting exit: a day limit (take-profit), a day stop, or both as one OCO
+ * (one fills, Schwab cancels the other). Regular session only.
+ */
+export function takeProfitOrder(w: Pick<TpWant, "symbol" | "side" | "price" | "shares"> & { stopPx?: number | null }) {
+  const leg = () => [{ instruction: w.side, quantity: w.shares, instrument: { symbol: w.symbol, assetType: "EQUITY" } }];
+  const limit = w.price !== null && w.price > 0 ? { orderType: "LIMIT", session: "NORMAL", duration: "DAY", orderStrategyType: "SINGLE", price: w.price.toFixed(2), orderLegCollection: leg() } : null;
+  const stop = w.stopPx != null && w.stopPx > 0 ? { orderType: "STOP", session: "NORMAL", duration: "DAY", orderStrategyType: "SINGLE", stopPrice: w.stopPx.toFixed(2), orderLegCollection: leg() } : null;
+  if (limit && stop) return { orderStrategyType: "OCO", childOrderStrategies: [limit, stop] };
+  return limit ?? stop;
 }
 
 /** Her exit fill at (about) her stop's price: then my take-profit gets its second to fill before I go to market. */
@@ -1234,7 +1285,7 @@ export function foldLine<L extends FoldLine>(log: L[], l: L): void {
   log.unshift({ ...l, text: `${l.text.slice(0, 300)} · repeated ${n}× since ${since}` });
 }
 
-export type AlpacaOrderRow = { id?: string; symbol?: string; side?: string; qty?: string; filled_qty?: string; type?: string; order_type?: string; stop_price?: string | null; status?: string; legs?: AlpacaOrderRow[] | null };
+export type AlpacaOrderRow = { id?: string; symbol?: string; side?: string; qty?: string; filled_qty?: string; type?: string; order_type?: string; stop_price?: string | null; limit_price?: string | null; status?: string; legs?: AlpacaOrderRow[] | null };
 
 /** Statuses after which an Alpaca order can't fill any more (today). */
 const ALPACA_DONE = new Set(["filled", "canceled", "expired", "replaced", "rejected", "done_for_day", "stopped", "suspended"]);
@@ -1250,7 +1301,8 @@ export function workingOrders(rows: AlpacaOrderRow[], symbols: string[]): HerOpe
     const id = String(r.id ?? "");
     if (!id || out.has(id) || ALPACA_DONE.has(String(r.status ?? "").toLowerCase())) return;
     const stop = Number(r.stop_price);
-    const o: HerOpenOrder = { id, symbol: String(r.symbol ?? "").toUpperCase(), side: String(r.side ?? ""), qty: Number(r.qty) || 0, filled: Number(r.filled_qty) || 0, type: String(r.type ?? r.order_type ?? ""), stop: Number.isFinite(stop) && stop > 0 ? stop : null };
+    const limit = Number(r.limit_price);
+    const o: HerOpenOrder = { id, symbol: String(r.symbol ?? "").toUpperCase(), side: String(r.side ?? ""), qty: Number(r.qty) || 0, filled: Number(r.filled_qty) || 0, type: String(r.type ?? r.order_type ?? ""), stop: Number.isFinite(stop) && stop > 0 ? stop : null, limit: Number.isFinite(limit) && limit > 0 ? limit : null };
     if (symbols.includes(o.symbol)) out.set(id, o);
   };
   for (const r of rows) walk(r);

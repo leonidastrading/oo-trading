@@ -40,6 +40,7 @@ import {
   outsideEntryWindow,
   accountDayPl,
   takeProfitOrder,
+  tpSame,
   nearStop,
   type HerOpenOrder,
   type FillDiff,
@@ -690,7 +691,7 @@ describe("take-profit at her stop", () => {
   const stop = (o: Partial<HerOpenOrder>): HerOpenOrder => ({ id: "s1", symbol: "TQQQ", side: "sell", qty: 100, filled: 0, type: "stop", stop: 44.5, ...o });
   it("her long with a sell stop: a buy-to-cover limit at her stop for my whole short", () => {
     const w = wantTakeProfits({ TQQQ: 100 }, [stop({})], { "TQQQ+": 30 }, "invert", U);
-    expect(w.TQQQ).toEqual({ symbol: "TQQQ", leg: "TQQQ+", side: "BUY_TO_COVER", price: 44.5, shares: 30, stopId: "s1" });
+    expect(w.TQQQ).toEqual({ symbol: "TQQQ", leg: "TQQQ+", side: "BUY_TO_COVER", price: 44.5, stopPx: null, shares: 30, stopId: "s1", targetId: null });
   });
   it("her short with a buy stop: a sell limit for my long", () => {
     const w = wantTakeProfits({ SQQQ: -50 }, [stop({ symbol: "SQQQ", side: "buy", qty: 50, stop: 48.1, type: "stop_limit" })], { "SQQQ-": 7 }, "invert", U);
@@ -724,6 +725,40 @@ describe("take-profit at her stop", () => {
     expect(nearStop(44.45, 44.5)).toBe(true);
     expect(nearStop(46, 44.5)).toBe(false);
     expect(nearStop(null, 44.5)).toBe(false);
+  });
+});
+
+describe("stop at her profit target", () => {
+  const o = (x: Partial<HerOpenOrder>): HerOpenOrder => ({ id: "x", symbol: "TQQQ", side: "sell", qty: 100, filled: 0, ...x });
+  const sl = o({ id: "sl", type: "stop", stop: 44.5 });
+  const tp = o({ id: "tp", type: "limit", limit: 47.25 });
+  const both = { limit: true, stop: true };
+  it("off by default: her profit target is not copied", () => {
+    expect(wantTakeProfits({ TQQQ: 100 }, [tp], { "TQQQ+": 30 }, "invert", U)).toEqual({});
+  });
+  it("stop only: a buy-to-cover stop at her target for my short", () => {
+    expect(wantTakeProfits({ TQQQ: 100 }, [sl, tp], { "TQQQ+": 30 }, "invert", U, {}, { limit: false, stop: true }).TQQQ).toEqual({ symbol: "TQQQ", leg: "TQQQ+", side: "BUY_TO_COVER", price: null, stopPx: 47.25, shares: 30, stopId: "", targetId: "tp" });
+  });
+  it("both: one want with the limit at her stop and the stop at her target", () => {
+    expect(wantTakeProfits({ TQQQ: 100 }, [sl, tp], { "TQQQ+": 30 }, "invert", U, {}, both).TQQQ).toMatchObject({ price: 44.5, stopPx: 47.25, shares: 30, stopId: "sl", targetId: "tp" });
+  });
+  it("her short: target below, my sell stop; the nearest target; smaller size of the two", () => {
+    const orders = [o({ id: "a", symbol: "SQQQ", side: "buy", type: "limit", limit: 20, qty: 50 }), o({ id: "b", symbol: "SQQQ", side: "buy", type: "limit", limit: 21, qty: 25 }), o({ id: "s", symbol: "SQQQ", side: "buy", type: "stop", stop: 23, qty: 50 })];
+    expect(wantTakeProfits({ SQQQ: -50 }, orders, { "SQQQ-": 10 }, "invert", U, {}, both).SQQQ).toMatchObject({ side: "SELL", price: 23, stopPx: 21, targetId: "b", shares: 5 });
+  });
+  it("a buy limit under her long (an entry) is not a target", () => {
+    expect(wantTakeProfits({ TQQQ: 100 }, [o({ side: "buy", type: "limit", limit: 40 })], { "TQQQ+": 30 }, "invert", U, {}, both)).toEqual({});
+  });
+  it("order shapes: stop alone, and both as one OCO", () => {
+    expect(takeProfitOrder({ symbol: "TQQQ", side: "BUY_TO_COVER", price: null, stopPx: 47.25, shares: 30 })).toEqual({ orderType: "STOP", session: "NORMAL", duration: "DAY", orderStrategyType: "SINGLE", stopPrice: "47.25", orderLegCollection: [{ instruction: "BUY_TO_COVER", quantity: 30, instrument: { symbol: "TQQQ", assetType: "EQUITY" } }] });
+    const oco = takeProfitOrder({ symbol: "TQQQ", side: "BUY_TO_COVER", price: 44.5, stopPx: 47.25, shares: 30 }) as { orderStrategyType: string; childOrderStrategies: { orderType: string }[] };
+    expect(oco.orderStrategyType).toBe("OCO");
+    expect(oco.childOrderStrategies.map((c) => c.orderType)).toEqual(["LIMIT", "STOP"]);
+  });
+  it("same order: prices and the shares left", () => {
+    expect(tpSame({ side: "SELL", price: 44.5, stopPx: 47.25, shares: 30, filled: 0 }, { side: "SELL", price: 44.5, stopPx: 47.25, shares: 30 })).toBe(true);
+    expect(tpSame({ side: "SELL", price: 44.5, stopPx: null, shares: 30, filled: 0 }, { side: "SELL", price: 44.5, stopPx: 47.25, shares: 30 })).toBe(false);
+    expect(tpSame({ side: "SELL", price: 44.5, shares: 30, filled: 10 }, { side: "SELL", price: 44.5, stopPx: null, shares: 20 })).toBe(true);
   });
 });
 
