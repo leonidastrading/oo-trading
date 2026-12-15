@@ -8,7 +8,7 @@ import { schwabOrder } from "../schwab/trading";
 import { heldStocks, stockQuotes, tradingAccount, type TradingAccount } from "../stocks/engine";
 import { cachedMinuteBars } from "../schwab/data";
 import { schwabGet, withSchwabPriority } from "../schwab/client";
-import { alertSoon } from "../alerts";
+import { alertSoon, alertsConfigured } from "../alerts";
 import { cached } from "../cache";
 import { normalizeTransactions, type Fill, type SchwabTransaction } from "../realized";
 import { etParts } from "../time";
@@ -1870,7 +1870,7 @@ export interface MirrorView {
   ordersToday: number;
   session: string;
   liveSwitch: boolean;
-  health: { listener: Health; cron: Health; alpaca: Health; schwab: Health };
+  health: { listener: Health; cron: Health; alpaca: Health; schwab: Health; copier: Health; firewall: Health; relay: Health; alerts: Health };
   herAlpaca: HerCredsView;
   /** Take-profit at her stop: the setting and the orders waiting at Schwab. */
   stopTp: boolean;
@@ -1982,8 +1982,31 @@ export async function mirrorView(): Promise<MirrorView> {
         ? { level: "ok", text: "Alpaca API: not checked while paused" }
         : { level: "ok", text: "Alpaca API: OK" };
   const schwabHealth: Health = !schwab.connected ? { level: "down", text: `Schwab: ${schwab.message}` } : mineError ? { level: "warn", text: `Schwab: ${mineError}` } : { level: "ok", text: `Schwab: ${schwab.message}` };
+  const mode = c ? modeOf(s, c) : "dry_run";
+  const liveOn = process.env.STOCK_LIVE_TRADING === "on";
+  const copier: Health = configError
+    ? { level: "down", text: `Copier: not running (${configError})` }
+    : !c?.enabled
+      ? { level: "down", text: "Copier: switched off (MIRROR_ENABLED is false)" }
+      : s.paused
+        ? { level: "warn", text: "Copier: paused, nothing is watched or placed" }
+        : mode !== "dry_run" && !liveOn
+          ? { level: "down", text: "Copier: the server live switch (STOCK_LIVE_TRADING) is off, so orders are blocked" }
+          : mode === "auto"
+            ? { level: "ok", text: `Copier: Auto, ${s.direction === "invert" ? "inverting" : "copying"} the A-book` }
+            : { level: "warn", text: mode === "dry_run" ? "Copier: Dry run, no real orders" : "Copier: Approve each, orders wait for your OK" };
+  const relaySet = !!process.env.SCHWAB_RELAY_URL?.trim();
+  const [blkDirect, blkRelay] = await Promise.all([store().get<string>("schwab:blocked:direct").catch(() => null), store().get<string>("schwab:blocked:relay").catch(() => null)]);
+  const firewall: Health =
+    blkDirect && (blkRelay || !relaySet)
+      ? { level: "down", text: `Schwab firewall: blocked ${ago(Number(blkDirect))}${relaySet ? " on both routes" : ", and no backup route is set up"}` }
+      : blkDirect || blkRelay
+        ? { level: "warn", text: `Schwab firewall: blocked ${blkDirect ? "from Vercel" : "through the Railway relay"} ${ago(Number(blkDirect ?? blkRelay))}; the other route is working` }
+        : { level: "ok", text: "Schwab firewall: no blocks in the last 15 minutes" };
+  const relayHealth: Health = relaySet ? { level: "ok", text: "Backup route: Railway relay is set up" } : { level: "warn", text: "Backup route: not set up (SCHWAB_RELAY_URL)" };
+  const alertsHealth: Health = alertsConfigured() ? { level: "ok", text: "Phone alerts: set up" } : { level: "warn", text: "Phone alerts: not set up (ALERT_NTFY_URL)" };
   return {
-    health: { listener, cron: cronHealth, alpaca: alpacaHealth, schwab: schwabHealth },
+    health: { listener, cron: cronHealth, alpaca: alpacaHealth, schwab: schwabHealth, copier, firewall, relay: relayHealth, alerts: alertsHealth },
     herAlpaca: await herCredsView(),
     stopTp: !!s.stopTp,
     takeProfits: Object.values(s.tp ?? {}).map((t) => ({ symbol: t.symbol, side: t.side, shares: t.shares, filled: t.filled, price: t.price, stopPx: t.stopPx ?? null, dry: t.dry, orderId: t.id, at: t.at })),

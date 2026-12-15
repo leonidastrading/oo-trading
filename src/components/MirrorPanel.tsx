@@ -124,9 +124,10 @@ export function MirrorPanel() {
             <>
               {v.configError && <div className="rounded-lg border border-loss/60 bg-loss/10 p-2 text-sm text-loss">Not running: {v.configError}</div>}
               {!v.configError && !v.enabled && <div className="rounded-lg border border-warn/60 bg-warn/10 p-2 text-sm text-warn">MIRROR_ENABLED is false: nothing is watched or placed.</div>}
+              <StatusLights v={v} />
               {(() => {
-                // Only problems are shown: red health lines, and the live switch when real orders would be blocked.
-                const red = [v.health.listener, v.health.cron, v.health.alpaca, v.health.schwab].filter((h) => h.level === "down").map((h) => h.text);
+                // Problems spelled out: red health lines, and the live switch when real orders would be blocked.
+                const red = [v.health.listener, v.health.cron, v.health.alpaca, v.health.schwab, v.health.firewall].filter((h) => h.level === "down").map((h) => h.text);
                 if (!v.liveSwitch && v.mode !== "dry_run") red.push(`Server live switch (STOCK_LIVE_TRADING) is off: ${MODE_LABEL[v.mode]} orders will be blocked`);
                 if (!red.length) return null;
                 return (
@@ -720,6 +721,42 @@ function HerAlpacaKeys({ v, busy, run }: { v: MirrorView; busy: boolean; run: (b
         );
       })}
       <div className="text-xs text-muted">Switching the account copied pauses the mirror; when you resume, A-book positions at that moment are the baseline (nothing from before is copied).</div>
+    </div>
+  );
+}
+
+/** One light per part of the chain: green = working, yellow = running but needs a look, red = down. Details on hover / tap. */
+function StatusLights({ v }: { v: MirrorView }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const items: [string, MirrorView["health"]["copier"]][] = [
+    ["Copier", v.health.copier],
+    ["Railway listener", v.health.listener],
+    ["Vercel check", v.health.cron],
+    ["A-book (Alpaca)", v.health.alpaca],
+    ["B-book (Schwab)", v.health.schwab],
+    ["Schwab firewall", v.health.firewall],
+    ["Backup route", v.health.relay],
+    ["Phone alerts", v.health.alerts],
+  ];
+  const dot = { ok: "bg-gain", warn: "bg-warn", down: "bg-loss" } as const;
+  const shown = items.find(([k]) => k === open);
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap gap-1.5">
+        {items.map(([name, h]) => (
+          <button
+            key={name}
+            title={h.text}
+            onClick={() => setOpen(open === name ? null : name)}
+            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs ${h.level === "down" ? "border-loss/60 text-loss" : h.level === "warn" ? "border-warn/60 text-warn" : "border-border text-ink-2"} ${open === name ? "bg-border/40" : ""}`}
+          >
+            <span className={`h-2.5 w-2.5 rounded-full ${dot[h.level]}`} aria-hidden />
+            {name}
+            <span className="sr-only">: {h.level === "ok" ? "working" : h.level === "warn" ? "needs a look" : "down"}</span>
+          </button>
+        ))}
+      </div>
+      {shown && <div className="text-xs text-muted">{shown[1].text}</div>}
     </div>
   );
 }
