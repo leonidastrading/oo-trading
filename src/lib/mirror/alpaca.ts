@@ -2,7 +2,7 @@
 import "server-only";
 import { kv } from "../kv";
 import type { MirrorConfig } from "./config";
-import { parseAlpacaPositions, projectPositions, type HerOpenOrder, type Positions } from "./logic";
+import { parseAlpacaPositions, projectPositions, workingOrders, type AlpacaOrderRow, type HerOpenOrder, type Positions } from "./logic";
 
 export interface AlpacaFill {
   id: string;
@@ -48,16 +48,16 @@ export async function herPositions(c: MirrorConfig, symbols: string[]): Promise<
   return { positions: parseAlpacaPositions(rows, symbols), prices, detail };
 }
 
-/** Her open orders (new, partly filled, …) in these symbols. */
+/** Her open orders (new, partly filled, held bracket legs, …) in these symbols. */
 export async function herOpenOrders(c: MirrorConfig, symbols: string[]): Promise<HerOpenOrder[]> {
-  // Not nested: an OCO's stop and limit halves come back as orders of their own.
-  const rows = await alpacaGet<{ id?: string; symbol?: string; side?: string; qty?: string; filled_qty?: string; type?: string; order_type?: string; stop_price?: string | null }[]>(c, "/v2/orders?status=open&limit=500");
-  return rows
-    .map((r) => {
-      const stop = Number(r.stop_price);
-      return { id: String(r.id ?? ""), symbol: String(r.symbol ?? "").toUpperCase(), side: String(r.side ?? ""), qty: Number(r.qty) || 0, filled: Number(r.filled_qty) || 0, type: String(r.type ?? r.order_type ?? ""), stop: Number.isFinite(stop) && stop > 0 ? stop : null };
-    })
-    .filter((o) => symbols.includes(o.symbol));
+  // Open orders (any day's), plus today's orders with their bracket legs nested: a bracket whose entry has
+  // filled lists its take-profit and stop-loss only under the filled entry, which the open list can leave out.
+  const since = new Date(Date.now() - 24 * 3600_000).toISOString();
+  const [open, recent] = await Promise.all([
+    alpacaGet<AlpacaOrderRow[]>(c, "/v2/orders?status=open&limit=500"),
+    alpacaGet<AlpacaOrderRow[]>(c, `/v2/orders?status=all&nested=true&limit=500&after=${encodeURIComponent(since)}`),
+  ]);
+  return workingOrders([...open, ...recent], symbols);
 }
 
 /**

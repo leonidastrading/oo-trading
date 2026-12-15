@@ -1233,3 +1233,26 @@ export function foldLine<L extends FoldLine>(log: L[], l: L): void {
   log.splice(i, 1);
   log.unshift({ ...l, text: `${l.text.slice(0, 300)} · repeated ${n}× since ${since}` });
 }
+
+export type AlpacaOrderRow = { id?: string; symbol?: string; side?: string; qty?: string; filled_qty?: string; type?: string; order_type?: string; stop_price?: string | null; status?: string; legs?: AlpacaOrderRow[] | null };
+
+/** Statuses after which an Alpaca order can't fill any more (today). */
+const ALPACA_DONE = new Set(["filled", "canceled", "expired", "replaced", "rejected", "done_for_day", "stopped", "suspended"]);
+
+/**
+ * Still-working orders from Alpaca rows, with each bracket / OCO order's legs (its take-profit limit and its
+ * stop-loss, which may show as "held") unrolled into orders of their own; each order once.
+ */
+export function workingOrders(rows: AlpacaOrderRow[], symbols: string[]): HerOpenOrder[] {
+  const out = new Map<string, HerOpenOrder>();
+  const walk = (r: AlpacaOrderRow) => {
+    for (const l of r.legs ?? []) walk(l);
+    const id = String(r.id ?? "");
+    if (!id || out.has(id) || ALPACA_DONE.has(String(r.status ?? "").toLowerCase())) return;
+    const stop = Number(r.stop_price);
+    const o: HerOpenOrder = { id, symbol: String(r.symbol ?? "").toUpperCase(), side: String(r.side ?? ""), qty: Number(r.qty) || 0, filled: Number(r.filled_qty) || 0, type: String(r.type ?? r.order_type ?? ""), stop: Number.isFinite(stop) && stop > 0 ? stop : null };
+    if (symbols.includes(o.symbol)) out.set(id, o);
+  };
+  for (const r of rows) walk(r);
+  return [...out.values()];
+}

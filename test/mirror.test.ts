@@ -858,3 +858,22 @@ describe("repeated log errors fold into one line", () => {
     expect(log).toHaveLength(4);
   });
 });
+
+describe("workingOrders: bracket legs", () => {
+  it("unrolls a filled bracket's take-profit and held stop-loss, once each, skipping finished orders", async () => {
+    const { workingOrders } = await import("../src/lib/mirror/logic");
+    const bracket = {
+      id: "p1", symbol: "TQQQ", side: "buy", qty: "1", filled_qty: "1", type: "market", status: "filled",
+      legs: [
+        { id: "tp1", symbol: "TQQQ", side: "sell", qty: "1", filled_qty: "0", type: "limit", status: "new", stop_price: null },
+        { id: "sl1", symbol: "TQQQ", side: "sell", qty: "1", filled_qty: "0", type: "stop", status: "held", stop_price: "44.10" },
+      ],
+    };
+    const flatLeg = { ...bracket.legs[1] }; // the same stop also listed on its own (open list)
+    const old = { id: "x", symbol: "TQQQ", side: "sell", qty: "1", filled_qty: "1", type: "stop", status: "filled", stop_price: "40" };
+    const other = { id: "y", symbol: "AAPL", side: "sell", qty: "1", filled_qty: "0", type: "stop", status: "new", stop_price: "1" };
+    const got = workingOrders([flatLeg, bracket, old, other], ["TQQQ"]);
+    expect(got.map((o) => o.id).sort()).toEqual(["sl1", "tp1"]);
+    expect(got.find((o) => o.id === "sl1")).toMatchObject({ type: "stop", stop: 44.1, side: "sell", qty: 1, filled: 0 });
+  });
+});
