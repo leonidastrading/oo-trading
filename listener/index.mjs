@@ -55,8 +55,12 @@ let inFlight = false;
 let again = false;
 // When the listener heard the earliest message not yet handed to a call (sent along for the per-step timing).
 let heardAt = null;
-async function trigger(why, heard = Date.now()) {
+// Her fills heard on the stream and not yet handed to a call: sent along, so the dashboard doesn't have to wait
+// for Alpaca's fill list to show them (it lags the stream by a second or two on exits).
+let heardFills = [];
+async function trigger(why, heard = Date.now(), fill = null) {
   heardAt = heardAt === null ? heard : Math.min(heardAt, heard);
+  if (fill) heardFills.push(fill);
   if (inFlight) {
     again = true;
     return;
@@ -64,10 +68,12 @@ async function trigger(why, heard = Date.now()) {
   inFlight = true;
   const myHeard = heardAt;
   heardAt = null;
+  const myFills = heardFills.slice(-20);
+  heardFills = [];
   try {
     for (let attempt = 0; attempt < 8; attempt++) {
       const t0 = Date.now();
-      const res = await fetch(`${POLL}?source=stream&heard=${myHeard}&sent=${t0}&try=${attempt}`, { method: "POST", headers: { Authorization: `Bearer ${CRON}` }, signal: AbortSignal.timeout(40_000) }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: e.message }) }));
+      const res = await fetch(`${POLL}?source=stream&heard=${myHeard}&sent=${t0}&try=${attempt}`, { method: "POST", headers: { Authorization: `Bearer ${CRON}`, "Content-Type": "application/json" }, body: JSON.stringify({ fills: myFills }), signal: AbortSignal.timeout(40_000) }).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: e.message }) }));
       const body = await res.json().catch(() => ({}));
       log(`poll (${why}) → ${res.status} in ${Date.now() - t0} ms`, JSON.stringify(body));
       // Busy = another check is mid-run (it frees the lock within about a second); no change seen = her position
@@ -145,7 +151,8 @@ function connect() {
     const o = msg.data?.order ?? {};
     if ((ev === "fill" || ev === "partial_fill") && SYMBOLS.has(o.symbol)) {
       log(`her ${ev}: ${o.side} ${msg.data?.qty ?? o.filled_qty} ${o.symbol} @ ${msg.data?.price ?? o.filled_avg_price}`);
-      void trigger(`${o.symbol} ${ev}`, heard);
+      const f = { symbol: String(o.symbol), side: String(o.side), qty: Number(msg.data?.qty ?? o.filled_qty), price: Number(msg.data?.price ?? o.filled_avg_price), at: Date.parse(msg.data?.timestamp ?? "") || heard };
+      void trigger(`${o.symbol} ${ev}`, heard, f);
     }
     // Her stop placed, moved or cancelled: the dashboard moves my take-profit to match (when that's switched on).
     else if (["new", "replaced", "canceled", "expired"].includes(ev) && /stop/.test(String(o.type ?? o.order_type ?? "")) && SYMBOLS.has(o.symbol)) {

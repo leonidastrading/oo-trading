@@ -34,6 +34,7 @@ import {
   fillDiff,
   fillDays,
   mergeFillDays,
+  parseStreamFills,
   looseFillFor,
   wantTakeProfits,
   dayAccounts,
@@ -649,6 +650,21 @@ describe("looseFillFor (an OCO's fill under its child order)", () => {
     expect(looseFillFor(t, [{ id: "c", time: 1_020_000, symbol: "TQQQ", qty: 100 }])).toBeNull();
     expect(looseFillFor(t, [{ id: "c", time: 1_000_000, symbol: "TQQQ", qty: 60 }])).toBeNull();
     expect(looseFillFor(t, [{ id: "a", time: 1_000_000, symbol: "TQQQ", qty: 100 }, { id: "b", time: 1_001_000, symbol: "TQQQ", qty: 100 }])).toBeNull();
+  });
+});
+
+describe("parseStreamFills (the listener's fills)", () => {
+  const now = 1_800_000_000_000;
+  const ok = { symbol: "tqqq", side: "SELL", qty: 1, price: 44.23, at: now - 800 };
+  it("keeps well-formed fills in the authorized symbols", () => {
+    expect(parseStreamFills({ fills: [ok] }, ["TQQQ"], now)).toEqual([{ symbol: "TQQQ", side: "sell", qty: 1, price: 44.23, at: now - 800 }]);
+  });
+  it("ignores other symbols, odd sides, bad numbers, old fills and junk", () => {
+    const bad = [{ ...ok, symbol: "AAPL" }, { ...ok, side: "sell_short" }, { ...ok, qty: 0 }, { ...ok, price: "x" }, { ...ok, at: now - 11 * 60_000 }, null, "x"];
+    expect(parseStreamFills({ fills: bad }, ["TQQQ"], now)).toEqual([]);
+    expect(parseStreamFills(null, ["TQQQ"], now)).toEqual([]);
+    expect(parseStreamFills({ fills: "no" }, ["TQQQ"], now)).toEqual([]);
+    expect(parseStreamFills({ fills: Array(50).fill(ok) }, ["TQQQ"], now)).toHaveLength(20);
   });
 });
 

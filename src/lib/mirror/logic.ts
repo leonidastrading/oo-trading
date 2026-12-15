@@ -807,6 +807,8 @@ export interface Hops {
   sent?: number | null;
   /** Which call of the listener this was (0 = first; later ones retried because her position hadn't caught up). */
   tries?: number | null;
+  /** Her fills the listener heard on the stream for this call (proof of a sale before Alpaca's fill list shows it). */
+  streamFills?: unknown;
   /** Vercel got the call. */
   arrived?: number;
   /** The check started (after waiting for any check already running). */
@@ -819,6 +821,37 @@ export interface Hops {
   accepted?: number;
   /** Schwab filled it (live trades, from Schwab's order record). */
   filled?: number | null;
+}
+
+/** A fill of hers as the listener heard it on Alpaca's trade_updates stream, passed along with its call. */
+export interface StreamFill {
+  symbol: string;
+  side: "buy" | "sell";
+  qty: number;
+  price: number;
+  /** Fill time (Alpaca's timestamp, ms). */
+  at: number;
+}
+
+/**
+ * The listener's fills from a call's JSON body: only well-formed ones in the authorized symbols, at most 20,
+ * and from the last 10 minutes (by this clock). Anything else is ignored, never trusted.
+ */
+export function parseStreamFills(body: unknown, symbols: string[], now: number): StreamFill[] {
+  const list = (body as { fills?: unknown } | null)?.fills;
+  if (!Array.isArray(list)) return [];
+  const out: StreamFill[] = [];
+  for (const x of list.slice(0, 20)) {
+    const f = x as Record<string, unknown>;
+    const symbol = String(f?.symbol ?? "").toUpperCase();
+    const side = String(f?.side ?? "").toLowerCase();
+    const qty = Number(f?.qty);
+    const price = Number(f?.price);
+    const at = Number(f?.at);
+    if (!symbols.includes(symbol) || (side !== "buy" && side !== "sell") || !(qty > 0) || !(price > 0) || !Number.isFinite(at) || Math.abs(now - at) > 10 * 60_000) continue;
+    out.push({ symbol, side, qty, price, at });
+  }
+  return out;
 }
 
 export const HOP_STEPS = [

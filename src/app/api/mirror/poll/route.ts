@@ -33,7 +33,9 @@ async function handle(req: NextRequest) {
     const v = Number(req.nextUrl.searchParams.get(k));
     return Number.isFinite(v) && v > 0 ? v : null;
   };
-  const r = await pollMirror(src === "stream" ? "stream" : src === "check" ? "check" : "cron", { arrived, heard: num("heard"), sent: num("sent"), tries: num("try") });
+  // The listener sends the fills it heard (JSON body); the engine checks them before using any.
+  const body = src === "stream" && req.method === "POST" ? await req.json().catch(() => null) : null;
+  const r = await pollMirror(src === "stream" ? "stream" : src === "check" ? "check" : "cron", { arrived, heard: num("heard"), sent: num("sent"), tries: num("try"), streamFills: body?.fills ? body : undefined });
   return NextResponse.json(r, { status: r.ok || r.busy ? 200 : 500 });
 }
 

@@ -71,6 +71,7 @@ import {
   nearStop,
   takeProfitOrder,
   wantTakeProfits,
+  parseStreamFills,
   tpSame,
   tpSideDropped,
   type TpKinds,
@@ -532,7 +533,8 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
   let accepted: number | undefined;
   try {
     acct = await tradingAccount();
-    const quotes = await stockQuotes([intent.symbol, intent.herSymbol]);
+    // Quote and my position at once (each ~250 ms): every millisecond here is time behind her fill.
+    const [quotes, heldNow] = await Promise.all([stockQuotes([intent.symbol, intent.herSymbol]), myHeld(acct, intent.symbol)]);
     const q = quotes[intent.symbol];
     herNow = quotes[intent.herSymbol]?.last ?? null;
     shortable = q?.shortable ?? null;
@@ -540,7 +542,7 @@ async function execute(ctx: Ctx, intent: Intent, herPrice: number | null, mode: 
     htbRate = q?.htbRate ?? null;
     bid = q?.bid ?? q?.last ?? 0;
     ask = q?.ask ?? q?.last ?? 0;
-    held = await myHeld(acct, intent.symbol); // re-read my position right before the order
+    held = heldNow; // my position, read right before the order
     s.schwabError = null;
     schwabRead = Date.now();
   } catch (e) {
@@ -1106,7 +1108,7 @@ async function inStep(): Promise<boolean> {
 }
 
 /** One poll: read her account, diff it, act on the changes. Called by the cron every minute. */
-export async function pollMirror(source: "cron" | "stream" | "check" = "cron", hopIn: Pick<Hops, "heard" | "sent" | "tries" | "arrived"> = {}): Promise<{ ok: boolean; busy?: boolean; paused?: boolean; error?: string; intents?: number }> {
+export async function pollMirror(source: "cron" | "stream" | "check" = "cron", hopIn: Pick<Hops, "heard" | "sent" | "tries" | "arrived" | "streamFills"> = {}): Promise<{ ok: boolean; busy?: boolean; paused?: boolean; error?: string; intents?: number }> {
   // The listener's frequent checks: only while orders can be placed, and a full poll only when something differs.
   if (source === "check") {
     if (marketSession(sessionNow()) === "closed") return { ok: true, intents: 0 };
@@ -1118,7 +1120,8 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron", h
   }
   const r = await withMirrorLock(async () => {
     const t0 = Date.now();
-    const hops: Hops = { source, ...hopIn, arrived: hopIn.arrived ?? t0, locked: t0 };
+    const { streamFills: rawStream, ...hopTimes } = hopIn;
+    const hops: Hops = { source, ...hopTimes, arrived: hopIn.arrived ?? t0, locked: t0 };
     const log = new Logger();
     const s = await loadState();
     s.lastPollAt = Date.now();
@@ -1180,6 +1183,16 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron", h
         if (!s.cursor || f.transaction_time > s.cursor) s.cursor = f.transaction_time;
       }
       s.seenFills = [...seen].slice(-300);
+      // Her fills the listener heard on Alpaca's stream: Alpaca's fill list can lag them by a second or two. They
+      // only count as proof of a sale (the reduction guard below) and give her fill price and time; positions,
+      // sizes and entries still come from Alpaca's reads above.
+      const streamFills = parseStreamFills(rawStream, u.symbols, Date.now());
+      for (const f of streamFills) {
+        if (!((s.lastFillAt[f.symbol] ?? 0) >= f.at)) {
+          s.lastFillAt[f.symbol] = f.at;
+          s.lastFillPrice[f.symbol] = f.price;
+        }
+      }
       if (filling.length && newFills.length) log.add(`A-book order still filling (${filling.join(", ")}): following the whole order now`);
       // Her entry sizes from her fills (countEntry). An entry recorded before this was counted gets its fills
       // from today's history once.
@@ -1209,7 +1222,7 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron", h
       // A smaller position of hers counts only with a sale of hers behind it: a read that lands mid-update must not
       // make the mirror sell and then buy back.
       const nowMs = Date.now();
-      s.herRecent = [...(s.herRecent ?? []), ...newFills.map((f) => ({ symbol: f.symbol, side: f.side.toLowerCase(), at: f.at || nowMs }))].filter((f) => nowMs - f.at < 180_000).slice(-200);
+      s.herRecent = [...(s.herRecent ?? []), ...newFills.map((f) => ({ symbol: f.symbol, side: f.side.toLowerCase(), at: f.at || nowMs })), ...streamFills.map((f) => ({ symbol: f.symbol, side: f.side, at: f.at }))].filter((f) => nowMs - f.at < 180_000).slice(-200);
       const g = guardReductions(
         s.her,
         positions,
@@ -2196,7 +2209,7 @@ export async function mirrorFillHistory(): Promise<FillDay[]> {
 }
 
 /** Local testing only (MIRROR_ALPACA_MOCK=1): set the fake Alpaca positions, e.g. "TQQQ:100,SQQQ:-20" (and open orders). */
-export async function setMockPositions(v: string, order?: string, openOrders?: string): Promise<{ ok: boolean; error?: string }> {
+export async function setMockPositions(v: string, order?: string, openOrders?: string, noFill = false): Promise<{ ok: boolean; error?: string }> {
   if (process.env.MIRROR_ALPACA_MOCK !== "1") return { ok: false, error: "Not in mock mode" };
   // Her open orders, e.g. "TQQQ:buy:1040:30" (symbol:side:qty:filled), for the order-in-full test, or a stop:
   // "TQQQ:sell:100:0:stop:44.50:s1" (…:type:stop price:id), or a profit target "TQQQ:sell:100:0:limit:47.25:t1".
@@ -2212,7 +2225,7 @@ export async function setMockPositions(v: string, order?: string, openOrders?: s
   const fills = ((await store().get<unknown[]>("mirror:mock:fills")) ?? []) as unknown[];
   for (const sym of [...new Set([...Object.keys(before), ...Object.keys(after)])]) {
     const dq = (after[sym] ?? 0) - (before[sym] ?? 0);
-    if (dq) fills.push({ id: `m${Date.now()}${sym}`, order_id: order ? `${order}-${sym}` : undefined, transaction_time: new Date(Date.now() - 2000).toISOString(), symbol: sym, side: dq > 0 ? "buy" : "sell", qty: String(Math.abs(dq)), price: sym === "TQQQ" ? "79.95" : sym === "SQQQ" ? "20.05" : "99.95" });
+    if (dq && !noFill) fills.push({ id: `m${Date.now()}${sym}`, order_id: order ? `${order}-${sym}` : undefined, transaction_time: new Date(Date.now() - 2000).toISOString(), symbol: sym, side: dq > 0 ? "buy" : "sell", qty: String(Math.abs(dq)), price: sym === "TQQQ" ? "79.95" : sym === "SQQQ" ? "20.05" : "99.95" });
   }
   await store().set("mirror:mock:fills", fills.slice(-50));
   await store().set("mirror:mock:positions", v);
