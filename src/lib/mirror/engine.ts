@@ -631,7 +631,7 @@ function tpActive(s: MirrorState, mode: MirrorMode): boolean {
 }
 
 /** A fill of my resting exit (its limit side, or its stop side): off the leg, into the trade ledger. */
-async function tpFilled(s: MirrorState, log: Logger, c: MirrorConfig, t: TpOrder, side: "limit" | "stop", filledNow: number, avg: number | null) {
+async function tpFilled(s: MirrorState, log: Logger, c: MirrorConfig, t: TpOrder, side: "limit" | "stop", filledNow: number, avg: number | null, orderId?: string | null) {
   const before = side === "stop" ? (t.filledStop ?? 0) : t.filled - (t.filledStop ?? 0);
   const delta = filledNow - before;
   if (!(delta > 0)) return;
@@ -643,7 +643,7 @@ async function tpFilled(s: MirrorState, log: Logger, c: MirrorConfig, t: TpOrder
   const what = side === "stop" ? `stop at A-book profit target ${herPx.toFixed(2)}` : `take-profit at A-book stop ${herPx.toFixed(2)}`;
   log.add(`${side === "stop" ? "Stop" : "Take-profit"} filled: ${t.side.replace(/_/g, " ")} ${delta} ${t.symbol} @ ${px} (${side === "stop" ? "A-book profit target" : "A-book stop"} ${herPx.toFixed(2)}) · Schwab order ${t.id}`, "trade");
   const fillAt = s.lastFillAt[t.symbol] ?? null;
-  await recordTrade({ at: Date.now(), checked: true, side: t.side === "SELL" ? "SELL" : "BUY", instruction: t.side, symbol: t.symbol, shares: delta, price: px, dry: false, leg: t.leg, why: what, orderId: t.id, herSymbol: t.symbol, herPrice: herPx, herFillAt: fillAt !== null && Date.now() - fillAt < 10_000 ? fillAt : null, herAccount: herAccountLabel(c) });
+  await recordTrade({ at: Date.now(), checked: true, side: t.side === "SELL" ? "SELL" : "BUY", instruction: t.side, symbol: t.symbol, shares: delta, price: px, dry: false, leg: t.leg, why: what, orderId: orderId || t.id, herSymbol: t.symbol, herPrice: herPx, herFillAt: fillAt !== null && Date.now() - fillAt < 10_000 ? fillAt : null, herAccount: herAccountLabel(c) });
   const herSym = legHer(t.leg);
   // Closed while she is still in (her order hasn't filled): don't buy it back until her position changes.
   if (!(s.legs[t.leg] > 0) && s.her && (s.her[herSym] ?? 0) !== 0) (s.tpHold ??= {})[t.leg] = s.her[herSym];
@@ -701,7 +701,8 @@ async function tpSync(s: MirrorState, log: Logger, c: MirrorConfig, acct: Tradin
     const q = ex.reduce((n, l) => n + (l.quantity ?? 0), 0);
     const avg = q > 0 ? Math.round((ex.reduce((n, l) => n + (l.price ?? 0) * (l.quantity ?? 0), 0) / q) * 100) / 100 : null;
     const side = String(k.orderType ?? "").toUpperCase().startsWith("STOP") || (t.price == null && t.stopPx != null) ? "stop" : "limit";
-    await tpFilled(s, log, c, t, side, Number(k.filledQuantity ?? q) || 0, avg);
+    // Schwab books the fill under this order (for an OCO, the side that filled): the P/L view finds it by that id.
+    await tpFilled(s, log, c, t, side, Number(k.filledQuantity ?? q) || 0, avg, k.orderId != null ? String(k.orderId) : null);
   }
   // Only a final status ends it (for an OCO, both of its orders): anything else may still fill.
   const ended = o?.childOrderStrategies?.length ? kids.every((k) => ENDED_STATUSES.has(String(k.status ?? ""))) : ENDED_STATUSES.has(String(o?.status ?? ""));
