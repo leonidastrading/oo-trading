@@ -894,6 +894,16 @@ export function mergeFillDays(computed: FillDay[], saved: FillDay[]): FillDay[] 
   return [...rows.values()].sort((a, b) => (a.date === b.date ? a.account.localeCompare(b.account) : b.date.localeCompare(a.date)));
 }
 
+/**
+ * The Schwab order a mirror trade's fill came under, when its own id isn't there: an OCO's fill is booked under
+ * the order of its side that filled, not the pair's id the mirror holds. Same ticker and direction, the same
+ * shares, within 15 s of the trade; null when none (or more than one) fits.
+ */
+export function looseFillFor(t: { at: number; side: "BUY" | "SELL"; symbol: string; shares: number }, groups: { id: string; time: number; symbol: string; qty: number }[]): string | null {
+  const fits = groups.filter((g) => g.symbol === t.symbol && Math.sign(g.qty) === (t.side === "BUY" ? 1 : -1) && Math.abs(g.qty) === t.shares && Math.abs(g.time - t.at) <= 15_000);
+  return fits.length === 1 ? fits[0].id : null;
+}
+
 /** Which of her accounts a trade was copied from. */
 export const tradeAccount = (t: Pick<MirrorTrade, "herAccount">) => t.herAccount ?? OLD_HER_ACCOUNT;
 

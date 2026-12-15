@@ -66,6 +66,7 @@ import {
   entryStart,
   fillDays,
   mergeFillDays,
+  looseFillFor,
   fillDayKey,
   nearStop,
   takeProfitOrder,
@@ -2032,10 +2033,13 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
       const byOrder = new Map<string, Fill[]>();
       for (const f of real.fills) byOrder.set(f.orderId, [...(byOrder.get(f.orderId) ?? []), f]);
       const used = new Set<string>();
+      const loose = () => [...byOrder].filter(([id]) => !used.has(id) && !mine.trades.some((t) => String(t.orderId) === id)).map(([id, fs]) => ({ id, time: fs[0].time, symbol: fs[0].symbol, qty: fs.reduce((n, f) => n + f.qty, 0) }));
       mine.trades = mine.trades.map((t) => {
-        const fs = t.orderId ? byOrder.get(String(t.orderId)) : undefined;
-        if (!fs) return t;
-        used.add(String(t.orderId));
+        // Its own order id, or (an OCO's fill, booked under the side that filled) the one fill that fits it.
+        const id = t.orderId && byOrder.has(String(t.orderId)) ? String(t.orderId) : t.shares > 0 ? looseFillFor(t, loose()) : null;
+        const fs = id ? byOrder.get(id) : undefined;
+        if (!fs || !id) return t;
+        used.add(id);
         const q = fs.reduce((n, f) => n + Math.abs(f.qty), 0);
         const fixed = { ...t, shares: q, price: Math.round((fs.reduce((n, f) => n + Math.abs(f.qty) * f.price, 0) / q) * 10000) / 10000, hops: t.hops ? { ...t.hops, filled: Math.min(...fs.map((f) => f.time)) } : t.hops };
         return { ...fixed, diff: fillDiff(fixed) };
@@ -2055,6 +2059,7 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
           leg: "manual*",
           why: "not placed by the mirror (by hand)",
           orderId: id,
+          herAccount: account ?? undefined,
         };
         mine.trades.push({ ...t, diff: fillDiff(t) });
       }
@@ -2133,7 +2138,11 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
   }
   // Keep today's summary with the exact pairing above, so the history table shows it after the ledger moves on.
   if (her.fills.length) {
-    await Promise.all(fillDays(mine.trades, etDate).map((d) => store().hset(K.fillDays, fillDayKey(d), JSON.stringify(d)))).catch(() => undefined);
+    const rows = fillDays(mine.trades, etDate);
+    // Today's rows replace all of today's saved ones (a row from a miscounted fill doesn't linger).
+    const keep = new Set(rows.map(fillDayKey));
+    const stale = Object.keys((await store().hgetall(K.fillDays).catch(() => null)) ?? {}).filter((k) => k.startsWith(`${date}|`) && !keep.has(k) && rows.some((r) => k.endsWith(`|${r.dry ? "dry" : "live"}`)));
+    await Promise.all([...rows.map((d) => store().hset(K.fillDays, fillDayKey(d), JSON.stringify(d))), ...stale.map((k) => store().hdel(K.fillDays, k))]).catch(() => undefined);
   }
   return { kind, account, mine, her, points };
 }

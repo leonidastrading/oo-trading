@@ -34,6 +34,7 @@ import {
   fillDiff,
   fillDays,
   mergeFillDays,
+  looseFillFor,
   wantTakeProfits,
   dayAccounts,
   hopSegments,
@@ -635,6 +636,18 @@ describe("her shares × N is a fixed target", () => {
     expect(legShouldHold("SQQQ+", 1000, 161, undefined, false, 0.1).target).toBe(100);
     expect(legShouldHold("SQQQ+", 1040, 0, undefined, false, 0.1).target).toBe(104);
     expect(legShouldHold("SQQQ+", 0, 50, undefined, false, 0.1).target).toBe(0);
+  });
+});
+
+describe("looseFillFor (an OCO's fill under its child order)", () => {
+  const t = { at: 1_000_000, side: "BUY" as const, symbol: "TQQQ", shares: 100 };
+  it("the one fill of the same ticker, direction and size within 15 s", () => {
+    expect(looseFillFor(t, [{ id: "c", time: 1_004_000, symbol: "TQQQ", qty: 100 }, { id: "x", time: 1_004_000, symbol: "TQQQ", qty: -100 }])).toBe("c");
+  });
+  it("none when too late, another size, or two fit", () => {
+    expect(looseFillFor(t, [{ id: "c", time: 1_020_000, symbol: "TQQQ", qty: 100 }])).toBeNull();
+    expect(looseFillFor(t, [{ id: "c", time: 1_000_000, symbol: "TQQQ", qty: 60 }])).toBeNull();
+    expect(looseFillFor(t, [{ id: "a", time: 1_000_000, symbol: "TQQQ", qty: 100 }, { id: "b", time: 1_001_000, symbol: "TQQQ", qty: 100 }])).toBeNull();
   });
 });
 
