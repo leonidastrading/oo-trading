@@ -2,7 +2,8 @@ import { requireKv } from "@/lib/apiGuard";
 import { NextResponse } from "next/server";
 import { listSnapshots } from "@/lib/eod";
 import { weeklyRows, type WeekRow } from "@/lib/pnl";
-import { realizedOn } from "@/lib/realized";
+import { journalTrades, type JournalTrade } from "@/lib/journal";
+import { realizedAll, realizedOn } from "@/lib/realized";
 import { cachedAccount, cachedFillsSince, cachedQuotes, cachedTransfersSince, type Transfer } from "@/lib/schwab/data";
 import { splitExpired } from "@/lib/views";
 import { addDays, lastSessionDate, marketSession, todayET } from "@/lib/time";
@@ -19,6 +20,8 @@ export interface PnlData {
   weeks: WeekRow[];
   transfers: Transfer[];
   from: string | null;
+  /** Closed trades (one per entry) for the journal section, newest first. */
+  trades: JournalTrade[];
 }
 
 export async function GET() {
@@ -51,6 +54,7 @@ export async function GET() {
   const netLiq = acct.data?.balances.netLiq ?? null;
   if (netLiq !== null) closes[today] = netLiq;
 
+  const trades = journalTrades(realizedAll(fills.fills));
   const realized: Record<string, number> = {};
   if (from) {
     for (let d = from; d <= today; d = addDays(d, 1)) {
@@ -62,9 +66,12 @@ export async function GET() {
   if (acct.data) {
     const session = lastSessionDate(now);
     const quotes = await cachedQuotes(["$SPX"], open ? 60_000 : 30 * 60_000);
-    const pending = splitExpired(acct.data.positions, fills.fills, quotes.data, now).realized;
-    if (pending) realized[session] = (realized[session] ?? 0) + pending;
+    const split = splitExpired(acct.data.positions, fills.fills, quotes.data, now);
+    if (split.realized) realized[session] = (realized[session] ?? 0) + split.realized;
+    // The same expirations as trades, until Schwab posts them.
+    for (const o of split.orders) trades.push({ id: `pending:${o.orderId}`, date: session, time: o.time, symbol: o.underlying, kind: "option", side: o.legs.length > 1 ? "spread" : "long", pl: o.realized });
   }
+  trades.sort((a, b) => b.time - a.time);
   const transfers: Record<string, number> = {};
   for (const t of xfers.transfers) transfers[t.date] = (transfers[t.date] ?? 0) + t.amount;
 
@@ -76,6 +83,7 @@ export async function GET() {
     weeks,
     transfers: xfers.transfers.filter((t) => !from || t.date >= from),
     from,
+    trades,
   };
   return NextResponse.json(body, { headers: { "Cache-Control": "no-store" } });
 }

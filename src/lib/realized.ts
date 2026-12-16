@@ -220,6 +220,15 @@ export function realizedOn(fills: Fill[], date: string): ClosedLeg[] {
   return out;
 }
 
+/** Every close in the window (any date), FIFO-matched as in realizedOn. */
+export function realizedAll(fills: Fill[]): ClosedLeg[] {
+  const out: ClosedLeg[] = [];
+  runFifo(fills, (f, matched, realized, _remaining, opened) => {
+    if (matched > 0) out.push({ fill: f, closedQty: matched, realized: round2(realized), ...(opened ? { openOrderId: opened.orderId, openTime: opened.time } : {}) });
+  });
+  return out;
+}
+
 /** Still-open lots per symbol after FIFO matching, with the order that opened them. */
 export function openLots(fills: Fill[]): Map<string, EntryLot[]> {
   return runFifo(fills);

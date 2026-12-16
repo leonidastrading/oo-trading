@@ -3,6 +3,7 @@
 import { Bar, BarChart, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { money, plClass } from "@/components/format";
 import { Tile, toneOf } from "@/components/Tile";
+import { TradeJournal } from "@/components/TradeJournal";
 import { usePoll } from "@/components/usePoll";
 import type { PnlData } from "@/app/api/pnl/route";
 
@@ -150,6 +151,7 @@ export default function PnlPage() {
         week&apos;s last close (live for the current week); % is of start-of-week equity plus any deposits that week.
         {anyEstimated && " * Some equity values before the daily 4:30 PM snapshots began are back-filled from realized trade P/L."}
       </p>
+      {data && <TradeJournal trades={data.trades ?? []} today={new Date(data.meta.now).toLocaleDateString("en-CA", { timeZone: "America/New_York" })} />}
     </div>
   );
 }
