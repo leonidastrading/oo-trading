@@ -164,14 +164,20 @@ export function SpxDayChart({ best, spot }: { best?: BestCloseLine | null; spot?
     });
   }, []);
 
+  // The session the intraday bars belong to. Daily closes are reloaded when it changes, so a page left open
+  // overnight doesn't keep computing the SMAs and previous close without yesterday's close.
+  const sessionDay = data?.bars.length ? Math.floor(data.bars[0].time / 86_400) : null;
+  const dailyDay = useRef<number | null>(null);
   useEffect(() => {
     // Daily closes feed the daily view, the SMA lines and the previous-close line.
-    if ((tf !== "D" && !showSma && !showPrev) || daily) return;
+    if (tf !== "D" && !showSma && !showPrev) return;
+    if (daily && dailyDay.current === sessionDay) return;
+    dailyDay.current = sessionDay;
     fetch("/api/spx-daily", { cache: "no-store" })
       .then((r) => r.json())
       .then((d: SpxDailyData) => setDaily(d))
       .catch(() => setDaily({ bars: [], error: "Couldn't load daily bars" }));
-  }, [tf, daily, showSma, showPrev]);
+  }, [tf, daily, showSma, showPrev, sessionDay]);
 
   useEffect(() => {
     const isDaily = tf === "D";
