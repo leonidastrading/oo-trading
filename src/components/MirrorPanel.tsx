@@ -10,7 +10,7 @@ import { usePref } from "./usePref";
 
 const MODE_LABEL: Record<string, string> = { dry_run: "Dry run", approve: "Approve each", auto: "Auto" };
 const inputCls = "rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-sm text-ink";
-const qty = (v: number | undefined | null) => (v === undefined || v === null ? "—" : v > 0 ? `long ${v}` : v < 0 ? `short ${-v}` : "0");
+const qty = (v: number | undefined | null) => (v === undefined || v === null ? "—" : v > 0 ? `+${v}` : v < 0 ? `−${-v}` : "0");
 
 async function act(body: Record<string, unknown>) {
   const r = await fetch("/api/mirror/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -507,11 +507,11 @@ export function MirrorPanel() {
                             <tr key={sym} className="border-t border-border/50">
                               <td className="py-1 pr-2 font-semibold">{sym}</td>
                               <td className="py-1 pr-2">
-                                {d ? `${d.qty < 0 ? "short " : ""}${Math.abs(d.qty)} @ ${d.avg.toFixed(2)}` : qty(her?.[sym])}
+                                {d ? `${qty(d.qty)} @ ${d.avg.toFixed(2)}` : qty(her?.[sym])}
                                 {d && <OpenPl pl={d.pl} shares={d.qty} />}
                               </td>
                               <td className="py-1 pr-2">
-                                {v.mine ? (h ? `${h.qty < 0 ? "short " : ""}${Math.abs(h.qty)} @ ${h.avgPrice.toFixed(2)}` : "0") : "—"}
+                                {v.mine ? (h ? `${qty(h.qty)} @ ${h.avgPrice.toFixed(2)}` : "0") : "—"}
                                 {h && h.pl !== null && <OpenPl pl={h.pl} shares={h.qty} />}
                               </td>
                               {legDraft ? (
