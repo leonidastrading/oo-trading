@@ -140,6 +140,11 @@ export interface MirrorState {
   cutoff: string | null;
   /** The ET date the cutoff last flattened, so it runs once a day. */
   cutoffDoneOn: string | null;
+  /** The last time set for the cutoff, kept while it is off so the switch turns it back on at the same time. */
+  cutoffLast?: string | null;
+  /** Daily time "HH:MM" (ET, 24h) to cancel the mirror's resting exit orders and place none until tomorrow. */
+  ordersCutoff?: string | null;
+  ordersCutoffLast?: string | null;
   /** Entry window (ET): open and add only between these times; closes always follow her. Null = any time. */
   entryWindow?: EntryWindow | null;
   /** Her recent orders (by Alpaca order id): filled so far and shares sized for them. */
@@ -635,7 +640,7 @@ const tpWant = (s: MirrorState, positions: Positions, herOpen: HerOpenOrder[], u
 
 /** Her protective stop orders count only with the setting on, in invert, while orders can rest at Schwab. */
 function tpActive(s: MirrorState, mode: MirrorMode): boolean {
-  return (!!s.stopTp || !!s.targetStop) && !s.paused && s.direction === "invert" && (mode === "auto" || mode === "dry_run") && marketSession(sessionNow()) === "regular" && !pastCutoff(sessionNow(), s.cutoff);
+  return (!!s.stopTp || !!s.targetStop) && !s.paused && s.direction === "invert" && (mode === "auto" || mode === "dry_run") && marketSession(sessionNow()) === "regular" && !pastCutoff(sessionNow(), s.cutoff) && !pastCutoff(sessionNow(), s.ordersCutoff ?? null);
 }
 
 /** A fill of my resting exit (its limit side, or its stop side): off the leg, into the trade ledger. */
@@ -876,7 +881,7 @@ async function tpReconcile(ctx: Ctx, positions: Positions, herOpen: HerOpenOrder
       if (Date.now() - h.dropAt < TP_DROP_GRACE_MS) continue;
     }
     if (h) {
-      if (!(await tpCancel(s, log, c, sym, x ? `now ${tpPrices(x)} for ${x.shares} of mine (${tpAt(x)})` : on ? "no resting exit of the A-book's on this position now" : "resting exits off for now"))) continue;
+      if (!(await tpCancel(s, log, c, sym, x ? `now ${tpPrices(x)} for ${x.shares} of mine (${tpAt(x)})` : on ? "no resting exit of the A-book's on this position now" : pastCutoff(sessionNow(), s.ordersCutoff ?? null) ? `past the ${s.ordersCutoff} ET pending-order cutoff: none until tomorrow` : "resting exits off for now"))) continue;
       w = want();
     }
     const y = w[sym];
@@ -1582,6 +1587,25 @@ export async function setEntryWindow(raw: { from?: unknown; to?: unknown } | nul
   return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
 }
 
+/** Daily time "HH:MM" (ET, 24h) to cancel the mirror's resting exit orders, or null for none. */
+export async function setOrdersCutoff(raw: unknown): Promise<{ ok: boolean; error?: string }> {
+  const v = raw === null || raw === "" ? null : String(raw).trim();
+  const min = v === null ? null : parseHHMM(v);
+  if (v !== null && min === null) return { ok: false, error: "Use a time like 15:59" };
+  const norm = min === null ? null : `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+  const r = await withMirrorLock(async () => {
+    const s = await loadState();
+    s.ordersCutoff = norm;
+    if (norm) s.ordersCutoffLast = norm;
+    await saveState(s);
+    const log = new Logger();
+    log.add(norm ? `Pending-order cutoff set: ${norm} ET (cancel the mirror's resting exit orders, place none until the next day)` : "Pending-order cutoff off", "warn");
+    await log.flush();
+    return { ok: true };
+  });
+  return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
+}
+
 /** Daily cutoff "HH:MM" (ET, 24h) or null for none. */
 export async function setCutoff(raw: unknown): Promise<{ ok: boolean; error?: string }> {
   const v = raw === null || raw === "" ? null : String(raw).trim();
@@ -1590,6 +1614,7 @@ export async function setCutoff(raw: unknown): Promise<{ ok: boolean; error?: st
   const r = await withMirrorLock(async () => {
     const s = await loadState();
     s.cutoff = norm;
+    if (norm) s.cutoffLast = norm;
     // A new cutoff later today runs today even if an earlier one already did.
     if (norm && !pastCutoff(sessionNow(), norm)) s.cutoffDoneOn = null;
     await saveState(s);
@@ -1843,6 +1868,10 @@ export interface MirrorView {
   opposite: Record<string, string>;
   cutoff: string | null;
   cutoffActive: boolean;
+  cutoffLast: string | null;
+  ordersCutoff: string | null;
+  ordersCutoffActive: boolean;
+  ordersCutoffLast: string | null;
   entryWindow: EntryWindow | null;
   /** Outside the entry window right now (opens wait). */
   entryClosed: boolean;
@@ -2025,6 +2054,10 @@ export async function mirrorView(): Promise<MirrorView> {
     opposite: u.opposite,
     cutoff: s.cutoff,
     cutoffActive: pastCutoff(sessionNow(), s.cutoff),
+    cutoffLast: s.cutoffLast ?? s.cutoff ?? null,
+    ordersCutoff: s.ordersCutoff ?? null,
+    ordersCutoffActive: pastCutoff(sessionNow(), s.ordersCutoff ?? null),
+    ordersCutoffLast: s.ordersCutoffLast ?? s.ordersCutoff ?? null,
     entryWindow: s.entryWindow ?? null,
     entryClosed: outsideEntryWindow(sessionNow(), s.entryWindow),
     schwabAccount,

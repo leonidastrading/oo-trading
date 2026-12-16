@@ -29,7 +29,6 @@ export function MirrorPanel() {
   const [legDraft, setLegDraft] = useState<Record<string, string> | null>(null);
   const [sizeDraft, setSizeDraft] = useState<{ mode: "one" | "shares" | "multiplier" | "env"; shares: string; multiplier: string } | null>(null);
   const [newTicker, setNewTicker] = useState("");
-  const [cutoffDraft, setCutoffDraft] = useState<string | null>(null);
   const [windowDraft, setWindowDraft] = useState<{ from: string; to: string } | null>(null);
   const [capDraft, setCapDraft] = useState<{ order: string; position: string } | null>(null);
   const [flattenEverything, setFlattenEverything] = useState(false);
@@ -191,7 +190,7 @@ export function MirrorPanel() {
                   <span className="font-semibold text-ink-2">{showSettings ? "▾" : "▸"} ⚙ Settings</span>
                   {!showSettings && (
                     <span className="text-xs text-muted">
-                      {v.tickers.join(", ")} · {v.sizing} · {v.caps} · entries {v.entryWindow ? `${v.entryWindow.from}–${v.entryWindow.to}` : "any time"} · cutoff {v.cutoff ?? "none"} · extended hours ±{v.extLimitPct}%
+                      {v.tickers.join(", ")} · {v.sizing} · {v.caps} · entries {v.entryWindow ? `${v.entryWindow.from}–${v.entryWindow.to}` : "any time"} · close positions {v.cutoff ?? "off"} · cancel orders {v.ordersCutoff ?? "off"} · extended hours ±{v.extLimitPct}%
                     </span>
                   )}
                 </button>
@@ -270,34 +269,24 @@ export function MirrorPanel() {
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-ink-2">Daily cutoff (ET):</span>
-                {cutoffDraft !== null ? (
-                  <>
-                    <input type="time" className={`${inputCls} w-32`} value={cutoffDraft} onChange={(e) => setCutoffDraft(e.target.value)} />
-                    <button disabled={busy || !cutoffDraft} className="rounded-lg bg-accent px-2 py-1 text-xs font-semibold text-page" onClick={() => void run({ action: "cutoff", cutoff: cutoffDraft }, "Cutoff saved").then(() => setCutoffDraft(null))}>
-                      Save
-                    </button>
-                    <button className="rounded-lg border border-border px-2 py-1 text-xs" onClick={() => setCutoffDraft(null)}>
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <b className="text-sm">{v.cutoff ? hm12(v.cutoff) : "none"}</b>
-                    {v.cutoffActive && <span className="text-xs text-warn">passed today: positions closed, nothing new until tomorrow</span>}
-                    <button className="text-xs text-accent underline" onClick={() => setCutoffDraft(v.cutoff ?? "15:45")}>
-                      {v.cutoff ? "Change" : "Set"}
-                    </button>
-                    {v.cutoff && (
-                      <button disabled={busy} className="text-xs text-muted underline" onClick={() => void run({ action: "cutoff", cutoff: null }, "Cutoff removed")}>
-                        Remove
-                      </button>
-                    )}
-                    <span className="text-xs text-muted">each day at this time, close the mirror&apos;s positions and open nothing new until tomorrow</span>
-                  </>
-                )}
-              </div>
+              <TimedSwitch
+                label="Close open positions at (ET):"
+                time={v.cutoff}
+                last={v.cutoffLast}
+                busy={busy}
+                passed={v.cutoffActive ? "passed today: positions closed, nothing new until tomorrow" : null}
+                help="each day at this time, close whatever the mirror still holds at market and open nothing new until tomorrow"
+                save={(t) => run({ action: "cutoff", cutoff: t }, t ? `Positions close at ${hm12(t)} ET` : "Auto-close of positions off")}
+              />
+              <TimedSwitch
+                label="Cancel pending orders at (ET):"
+                time={v.ordersCutoff}
+                last={v.ordersCutoffLast}
+                busy={busy}
+                passed={v.ordersCutoffActive ? "passed today: resting orders cancelled, none until tomorrow" : null}
+                help="each day at this time, cancel the mirror's resting exit orders (limits, stops, OCO) and place none until tomorrow"
+                save={(t) => run({ action: "ordersCutoff", ordersCutoff: t }, t ? `Pending orders cancel at ${hm12(t)} ET` : "Auto-cancel of pending orders off")}
+              />
 
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-ink-2">My size:</span>
@@ -827,6 +816,34 @@ function StopTakeProfit({ v, busy, run }: { v: MirrorView; busy: boolean; run: (
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+/** An On/Off switch with a daily time (ET). Off keeps the time, so On brings it back. */
+function TimedSwitch({ label, time, last, busy, passed, help, save }: { label: string; time: string | null; last: string | null; busy: boolean; passed: string | null; help: string; save: (t: string | null) => Promise<unknown> }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const shown = draft ?? time ?? last ?? "15:59";
+  const chip = (on: boolean) => `px-2.5 py-1 text-xs font-semibold ${on ? "bg-accent text-page" : "text-ink-2"}`;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="text-xs text-ink-2">{label}</span>
+      <div className="flex overflow-hidden rounded-lg border border-border" role="group" aria-label={label}>
+        <button disabled={busy} aria-pressed={!!time} className={chip(!!time)} onClick={() => !time && void save(shown).then(() => setDraft(null))}>
+          On
+        </button>
+        <button disabled={busy} aria-pressed={!time} className={chip(!time)} onClick={() => time && void save(null)}>
+          Off
+        </button>
+      </div>
+      <input type="time" aria-label={`${label} time`} className={`${inputCls} w-32`} value={shown} onChange={(e) => setDraft(e.target.value)} />
+      {draft !== null && draft !== time && !!time && (
+        <button disabled={busy || !draft} className="rounded-lg bg-accent px-2 py-1 text-xs font-semibold text-page" onClick={() => void save(draft).then(() => setDraft(null))}>
+          Save time
+        </button>
+      )}
+      {passed && <span className="text-xs text-warn">{passed}</span>}
+      <span className="text-xs text-muted">{help}</span>
     </div>
   );
 }
