@@ -306,12 +306,15 @@ export async function getLiveData(force = false): Promise<LiveData> {
   }
   expiring.sort((a, b) => (a.underlying === "SPX" ? -1 : b.underlying === "SPX" ? 1 : a.underlying.localeCompare(b.underlying)));
   // The SPX chart's best close: today's SPX expiration while it has legs (saved), else the last one saved today,
-  // so the line stays after the legs expire or close and through the evening; a new day starts with none.
+  // so the line stays after the legs expire and through the evening; a new day starts with none.
   const spxToday = expiring.find((e) => e.underlying === "SPX" && e.expiration === sessionDate);
   let chartBest: CloseAnalysis["best"] | null = spxToday?.analysis.best ?? null;
   try {
     if (chartBest) await kv().set(`live:bestclose:${sessionDate}`, JSON.stringify(chartBest), { px: 2 * 86_400_000 });
-    else {
+    else if (acct.data && !acct.error && session.tradingDay && etParts(now).minutesOfDay < session.closeMin - 15) {
+      // No legs before the 4:00 PM settlement means they were closed or stopped, not expired: the line goes.
+      await kv().del(`live:bestclose:${sessionDate}`);
+    } else {
       const saved = await kv().get<CloseAnalysis["best"] | string>(`live:bestclose:${sessionDate}`);
       chartBest = typeof saved === "string" ? (JSON.parse(saved) as CloseAnalysis["best"]) : (saved ?? null);
     }
