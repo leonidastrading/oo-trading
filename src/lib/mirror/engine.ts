@@ -31,6 +31,11 @@ import {
   parseHHMM,
   parseUniverse,
   pastCutoff,
+  absorbHerFills,
+  keptHerFills,
+  noSkip,
+  toggleHerSkip,
+  type StatsSkip,
   outsideEntryWindow,
   type EntryWindow,
   type Hops,
@@ -99,6 +104,8 @@ const K = {
   dailySplit: (kind: PnlKind) => `mirror:daily-split:${kind}`,
   // Per-day fill summaries, kept after the trade ledger (last TRADES_MAX trades) drops a day's trades.
   fillDays: "mirror:filldays",
+  /** date -> the A-book P/L that day of trades left out of the stats (taken off the A-book's day and week). */
+  skipPl: "mirror:skip-pl",
 };
 
 /** "Live …1234" / "Paper …5678" / "Paper" (env keys, account number not checked). */
@@ -145,6 +152,8 @@ export interface MirrorState {
   /** Daily time "HH:MM" (ET, 24h) to cancel the mirror's resting exit orders and place none until tomorrow. */
   ordersCutoff?: string | null;
   ordersCutoffLast?: string | null;
+  /** Trades left out of the stats (see StatsSkip). Display only: trading never reads it. */
+  statsSkip?: StatsSkip;
   /** Entry window (ET): open and add only between these times; closes always follow her. Null = any time. */
   entryWindow?: EntryWindow | null;
   /** Her recent orders (by Alpaca order id): filled so far and shares sized for them. */
@@ -365,6 +374,15 @@ async function loadTrades(): Promise<MirrorTrade[]> {
   const t = await store().get<MirrorTrade[] | string>(K.trades);
   return (typeof t === "string" ? (JSON.parse(t) as MirrorTrade[]) : t) ?? [];
 }
+/** A ledger trade's key for leaving it out of the stats: its Schwab order id (a dry-run trade: its time). */
+const tradeKey = (t: Pick<MirrorTrade, "orderId" | "at">) => (t.orderId ? String(t.orderId) : `t${t.at}`);
+const skipOf = (s: MirrorState): StatsSkip => ({ ...noSkip(), ...(s.statsSkip ?? {}) });
+/** The trade ledger as the stats count it: without my orders left out of the stats. */
+async function statTrades(s: MirrorState): Promise<MirrorTrade[]> {
+  const skip = new Set(skipOf(s).mine);
+  const all = await loadTrades();
+  return skip.size ? all.filter((t) => !skip.has(tradeKey(t))) : all;
+}
 async function recordTrade(t: MirrorTrade) {
   const all = await loadTrades();
   await store().set(K.trades, JSON.stringify([...all, t].slice(-TRADES_MAX)));
@@ -415,7 +433,10 @@ async function mySchwabFills(acct: TradingAccount, dayStart: number, symbols: st
  */
 async function mySchwabToday(symbols: string[], dayStart: number, last: Record<string, number>, prev: Record<string, number | null>): Promise<{ pl: number; fills: Fill[]; start: Positions }> {
   const acct = await tradingAccount();
-  const [fills, held] = await Promise.all([mySchwabFills(acct, dayStart, symbols), heldStocks(acct)]);
+  const skip = new Set(skipOf(await loadState()).mine);
+  const [allFills, held] = await Promise.all([mySchwabFills(acct, dayStart, symbols), heldStocks(acct)]);
+  // Orders left out of the stats: their fills don't count (leave out both sides of a trade, or the P/L is off).
+  const fills = skip.size ? allFills.filter((f) => !skip.has(String(f.orderId))) : allFills;
   const key = `mirror:mystart:${etBounds().date}`;
   const saved = ((await store().get<Positions>(key)) ?? {}) as Positions;
   const start: Positions = { ...saved };
@@ -451,7 +472,7 @@ async function samplePnl(throttle = false): Promise<void> {
   const { date, dayStart } = etBounds();
   const curve = await loadCurve(date);
   if (throttle && curve.length && Date.now() - curve[curve.length - 1].t < 55_000) return;
-  const trades = await loadTrades();
+  const trades = await statTrades(await loadState());
   const traded = [...new Set(trades.map((t) => t.symbol))];
   const open = traded.some((sym) => trades.filter((t) => t.symbol === sym).reduce((n, t) => n + (t.side === "BUY" ? t.shares : -t.shares), 0) !== 0);
   if (!open && !trades.some((t) => t.at >= dayStart)) return;
@@ -1198,6 +1219,14 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron", h
           s.lastFillPrice[f.symbol] = f.price;
         }
       }
+      // Stats only: fills closing an A-book position left out of the stats are left out too.
+      if (newFills.length && Object.values(s.statsSkip?.herCarry ?? {}).some(Boolean)) {
+        const r = absorbHerFills(skipOf(s), newFills);
+        if (r.absorbed.length) {
+          s.statsSkip = r.skip;
+          for (const x of r.absorbed) log.add(`A-book fill of ${x.qty} ${x.symbol} closes a position left out of the stats: not counted in them`);
+        }
+      }
       if (filling.length && newFills.length) log.add(`A-book order still filling (${filling.join(", ")}): following the whole order now`);
       // Her entry sizes from her fills (countEntry). An entry recorded before this was counted gets its fills
       // from today's history once.
@@ -1587,6 +1616,43 @@ export async function setEntryWindow(raw: { from?: unknown; to?: unknown } | nul
   return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
 }
 
+/** Leave one of today's trades out of the stats, or put it back. who "mine": a Schwab order id; "her": an A-book fill id. */
+export async function setStatsSkip(raw: { who?: unknown; id?: unknown; on?: unknown }): Promise<{ ok: boolean; error?: string }> {
+  const who = raw.who === "mine" || raw.who === "her" ? raw.who : null;
+  const id = typeof raw.id === "string" && raw.id.length <= 80 ? raw.id : null;
+  if (!who || !id) return { ok: false, error: "Which trade?" };
+  const on = raw.on !== false;
+  let fill: { id: string; symbol: string; side: string; qty: number } | null = null;
+  let herNow: Positions = {};
+  if (who === "her") {
+    const c = await mirrorConfig();
+    const st = await loadState();
+    const f = (await herFills(c, new Date(etBounds().dayStart).toISOString(), universeOf(st).symbols)).find((x) => x.id === id);
+    if (!f) return { ok: false, error: "That A-book fill isn't one of today's" };
+    fill = { id: f.id, symbol: f.symbol, side: f.side, qty: Number(f.qty) || 0 };
+    herNow = (await herPositions(c, universeOf(st).symbols)).positions;
+  }
+  const r = await withMirrorLock(async () => {
+    const s = await loadState();
+    const skip = skipOf(s);
+    if (fill) {
+      const next = toggleHerSkip(skip, fill, on);
+      // A left-out open position can't be more than (or the other side of) what the A-book holds now.
+      const pos = herNow[fill.symbol] ?? 0;
+      const c = next.herCarry[fill.symbol] ?? 0;
+      next.herCarry[fill.symbol] = Math.sign(c) === Math.sign(pos) ? Math.sign(c) * Math.min(Math.abs(c), Math.abs(pos)) : 0;
+      s.statsSkip = next;
+    }
+    else s.statsSkip = { ...skip, mine: on ? [...new Set([...skip.mine, id])].slice(-200) : skip.mine.filter((x) => x !== id) };
+    await saveState(s);
+    const log = new Logger();
+    log.add(`${who === "mine" ? `My Schwab order ${id}` : `A-book fill ${fill!.side} ${fill!.qty} ${fill!.symbol}`} ${on ? "left out of" : "counted again in"} the stats`, "warn");
+    await log.flush();
+    return { ok: true };
+  });
+  return "busy" in r ? { ok: false, error: "Busy with a poll, try again in a few seconds" } : r;
+}
+
 /** Daily time "HH:MM" (ET, 24h) to cancel the mirror's resting exit orders, or null for none. */
 export async function setOrdersCutoff(raw: unknown): Promise<{ ok: boolean; error?: string }> {
   const v = raw === null || raw === "" ? null : String(raw).trim();
@@ -1935,8 +2001,10 @@ export async function mirrorView(): Promise<MirrorView> {
       const cfg = c;
       const { dayStart } = etBounds();
       const res = await cached(`mirror:herday:${dayStart}`, 30_000, () => herFills(cfg, new Date(dayStart).toISOString(), u.symbols));
-      const fills = (res.data ?? []).map((f) => ({ at: Date.parse(f.transaction_time), symbol: f.symbol, qty: (f.side.toLowerCase() === "buy" ? 1 : -1) * Number(f.qty), price: Number(f.price) }));
-      const now = herLive ?? s.her ?? {};
+      const skip = skipOf(s);
+      const fills = keptHerFills((res.data ?? []).map((f) => ({ ...f, qty: Number(f.qty) })), skip).map((f) => ({ at: Date.parse(f.transaction_time), symbol: f.symbol, qty: (f.side.toLowerCase() === "buy" ? 1 : -1) * f.qty, price: Number(f.price) }));
+      // A left-out position still open isn't counted as held either.
+      const now: Positions = Object.fromEntries(u.symbols.map((sym) => [sym, ((herLive ?? s.her ?? {})[sym] ?? 0) - (skip.herCarry[sym] ?? 0)]));
       if (res.data) {
         herToday = {};
         for (const sym of u.symbols) {
@@ -1963,7 +2031,7 @@ export async function mirrorView(): Promise<MirrorView> {
   let myToday: MirrorView["myToday"] = null;
   try {
     const { dayStart } = etBounds();
-    const today = (await loadTrades()).filter((t) => !t.dry && t.at >= dayStart && u.symbols.includes(t.symbol));
+    const today = (await statTrades(s)).filter((t) => !t.dry && t.at >= dayStart && u.symbols.includes(t.symbol));
     myToday = {};
     for (const sym of u.symbols) {
       const fills = today.filter((t) => t.symbol === sym).map((t) => ({ at: t.at, qty: (t.side === "BUY" ? 1 : -1) * t.shares, price: t.price }));
@@ -2092,14 +2160,23 @@ export interface PtPoint {
   t: number;
   pts: number;
 }
+export interface HerPnlFill {
+  id: string;
+  at: number;
+  side: string;
+  qty: number;
+  symbol: string;
+  price: number;
+  orderId?: string | null;
+}
 export interface MirrorPnl {
   kind: PnlKind;
   /** Her account being copied ("Live …1234"): my stats count only trades copied from it. */
   account: string | null;
   /** Points collected today (P/L per share of each trade), hers and mine. */
   points: { her: PtPoint[]; mine: PtPoint[]; error: string | null };
-  mine: { today: number | null; week: number | null; trades: (MirrorTrade & { diff: FillDiff })[]; curve: PnlPoint[]; error: string | null };
-  her: { today: number | null; symbolsToday: number | null; week: number | null; fills: { at: number; side: string; qty: number; symbol: string; price: number; orderId?: string | null }[]; curve: PnlPoint[]; error: string | null };
+  mine: { today: number | null; week: number | null; skipped: (MirrorTrade & { key: string })[]; trades: (MirrorTrade & { diff: FillDiff; key?: string })[]; curve: PnlPoint[]; error: string | null };
+  her: { today: number | null; symbolsToday: number | null; week: number | null; fills: HerPnlFill[]; skipped: HerPnlFill[]; curve: PnlPoint[]; error: string | null };
 }
 
 /** Today's and this week's P/L for both accounts, today's curves and the trades on them. */
@@ -2113,7 +2190,10 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
   }
   const kind: PnlKind = (c ? modeOf(s, c) : (s.mode ?? "dry_run")) === "dry_run" ? "dry" : "live";
   const { date, dayStart, monday } = etBounds();
-  const allKind = (await loadTrades()).filter((t) => t.dry === (kind === "dry"));
+  const skip = skipOf(s);
+  const ledger = (await loadTrades()).filter((t) => t.dry === (kind === "dry"));
+  const skippedMine = ledger.filter((t) => t.at >= dayStart && skip.mine.includes(tradeKey(t))).map((t) => ({ ...t, key: tradeKey(t) }));
+  const allKind = ledger.filter((t) => !skip.mine.includes(tradeKey(t)));
   // Stats are for the account being copied: my trades copied from her other account don't count.
   const account = c ? herAccountLabel(c) : null;
   const trades = account ? allKind.filter((t) => tradeAccount(t) === account) : allKind;
@@ -2121,7 +2201,7 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
   const todayOwners = ownersOf(date);
   const wholeDay = !account || (todayOwners.length === 1 && todayOwners[0] === account) || !todayOwners.length;
   const u = universeOf(s);
-  const mine: MirrorPnl["mine"] = { today: null, week: null, trades: trades.filter((t) => t.at >= dayStart).map((t) => ({ ...t, diff: fillDiff(t) })), curve: [], error: null };
+  const mine: MirrorPnl["mine"] = { today: null, week: null, skipped: skippedMine, trades: trades.filter((t) => t.at >= dayStart).map((t) => ({ ...t, diff: fillDiff(t), key: tradeKey(t) })), curve: [], error: null };
   let mk: Awaited<ReturnType<typeof marks>> | null = null;
   // What I held at the open (live, from Schwab): the dollar curve is rebuilt from it and my fills below.
   let myStart: Positions | null = null;
@@ -2167,7 +2247,7 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
           orderId: id,
           herAccount: account ?? undefined,
         };
-        mine.trades.push({ ...t, diff: fillDiff(t) });
+        mine.trades.push({ ...t, diff: fillDiff(t), key: tradeKey(t) });
       }
       mine.trades.sort((a, b) => a.at - b.at);
     }
@@ -2179,7 +2259,7 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
   } catch (e) {
     mine.error = isAuthError(e) ? "Schwab login expired: reconnect on the Settings page" : (e as Error).message;
   }
-  const her: MirrorPnl["her"] = { today: null, symbolsToday: null, week: null, fills: [], curve: [], error: null };
+  const her: MirrorPnl["her"] = { today: null, symbolsToday: null, week: null, fills: [], skipped: [], curve: [], error: null };
   if (!c) her.error = "Alpaca not set up";
   else {
     try {
@@ -2198,8 +2278,21 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
       });
       her.week = Math.round((acct.equity - (base ?? month.base_value ?? acct.lastEquity)) * 100) / 100;
       her.curve = day.timestamp.map((ts, i) => ({ t: ts * 1000, pl: day.profit_loss[i] })).filter((p): p is PnlPoint => p.pl != null && p.t >= dayStart);
-      her.fills = fills.map((f) => ({ at: Date.parse(f.transaction_time), side: f.side, qty: Number(f.qty), symbol: f.symbol, price: Number(f.price), orderId: f.order_id ?? null }));
-      if (mk) her.symbolsToday = herSymbolsPnl(pos.positions, her.fills, mk.last, mk.prev);
+      const allHer = fills.map((f) => ({ id: f.id, at: Date.parse(f.transaction_time), side: f.side, qty: Number(f.qty), symbol: f.symbol, price: Number(f.price), orderId: f.order_id ?? null }));
+      her.fills = keptHerFills(allHer, skip);
+      her.skipped = allHer.filter((f) => skip.her[f.id]).map((f) => ({ ...f, qty: Math.min(f.qty, skip.her[f.id]) }));
+      // A left-out position still open isn't counted as held either.
+      const held: Positions = Object.fromEntries(Object.entries(pos.positions).map(([sym, q]) => [sym, q - (skip.herCarry[sym] ?? 0)]));
+      if (mk) {
+        her.symbolsToday = herSymbolsPnl(held, her.fills, mk.last, mk.prev);
+        // What the left-out trades made today comes off the account's day and week (kept per day for the week).
+        const out = Math.round((herSymbolsPnl(pos.positions, allHer, mk.last, mk.prev) - her.symbolsToday) * 100) / 100;
+        const saved = (await store().hgetall<number | string>(K.skipPl).catch(() => null)) ?? {};
+        if (out || saved[date] !== undefined) await store().hset(K.skipPl, date, out).catch(() => undefined);
+        const before = Object.entries(saved).reduce((n, [d, v]) => (d >= monday && d < date ? n + Number(v) : n), 0);
+        her.today = Math.round((her.today - out) * 100) / 100;
+        her.week = Math.round((her.week - out - before) * 100) / 100;
+      }
     } catch (e) {
       her.error = (e as Error).message;
     }
@@ -2259,7 +2352,7 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
  * wins; days only the trade ledger has are estimated from it (see mergeFillDays).
  */
 export async function mirrorFillHistory(): Promise<FillDay[]> {
-  const computed = fillDays((await loadTrades()).map((t) => ({ ...t, diff: fillDiff(t) })), etDate);
+  const computed = fillDays((await statTrades(await loadState())).map((t) => ({ ...t, diff: fillDiff(t) })), etDate);
   const saved = (await store().hgetall<FillDay | string>(K.fillDays).catch(() => null)) ?? {};
   return mergeFillDays(computed, Object.values(saved).map((v) => (typeof v === "string" ? (JSON.parse(v) as FillDay) : v)));
 }

@@ -32,6 +32,17 @@ function Tile({ label, v, note, cost }: { label: string; v: number | null; note?
 export function MirrorPnlCard() {
   const [d, setD] = useState<MirrorPnl | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const [skipMsg, setSkipMsg] = useState<string | null>(null);
+  // Leave a trade out of the stats (or count it again); the numbers reload after.
+  const skip = async (who: "mine" | "her", id: string, on: boolean) => {
+    setSkipMsg(null);
+    const r = await fetch("/api/mirror/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "statsSkip", who, id, on }) })
+      .then((x) => x.json() as Promise<{ ok?: boolean; error?: string }>)
+      .catch(() => ({ ok: false, error: "Couldn't save" }));
+    if (!r.ok) setSkipMsg(r.error ?? "Couldn't save");
+    setTick((n) => n + 1);
+  };
   useEffect(() => {
     const load = () =>
       fetch("/api/mirror/pnl", { cache: "no-store" })
@@ -44,13 +55,13 @@ export function MirrorPnlCard() {
     void load();
     const t = setInterval(load, 60_000);
     return () => clearInterval(t);
-  }, []);
+  }, [tick]);
   if (err) return <div className="text-sm text-loss">{err}</div>;
   if (!d) return <div className="text-sm text-muted">Loading P/L…</div>;
 
   const kindNote = d.kind === "dry" ? "dry-run trades" : "live trades";
-  const myMarks = d.mine.trades.map((t) => ({ t: t.at, y: at(d.mine.curve, t.at), buy: t.side === "BUY", text: `${(t.instruction ?? t.side).replace(/_/g, " ")} ${t.shares} ${t.symbol} @ ${t.price}` }));
-  const herMarks = d.her.fills.map((f) => ({ t: f.at, y: at(d.her.curve, f.at), buy: f.side.toLowerCase() !== "sell", text: `${f.side} ${f.qty} ${f.symbol} @ ${f.price}` }));
+  const myMarks = d.mine.trades.map((t) => ({ t: t.at, y: at(d.mine.curve, t.at), buy: t.side === "BUY", id: t.key ?? null, text: `${(t.instruction ?? t.side).replace(/_/g, " ")} ${t.shares} ${t.symbol} @ ${t.price}` }));
+  const herMarks = d.her.fills.map((f) => ({ t: f.at, y: at(d.her.curve, f.at), buy: f.side.toLowerCase() !== "sell", id: f.id, text: `${f.side} ${f.qty} ${f.symbol} @ ${f.price}` }));
   const diff = (a: number | null, b: number | null) => (a === null || b === null ? null : Math.round((a - b) * 100) / 100);
   const lagTotal = d.mine.trades.reduce((n, t) => n + (t.diff.lagCost ?? 0), 0);
   const anyLag = d.mine.trades.some((t) => t.diff.lagCost !== null);
@@ -207,6 +218,11 @@ export function MirrorPnlCard() {
           </div>
         </div>
       )}
+      {skipMsg && <div className="text-xs text-loss">{skipMsg}</div>}
+      <div className="text-xs text-muted">
+        &quot;leave out&quot; removes a trade from every number on this page (P/L, accuracy, points, slippage); it changes nothing at Schwab or Alpaca. Leave out both the entry and
+        the exit of a trade of mine. An A-book entry left out while still open takes its closing fill with it.
+      </div>
       <div className="grid gap-3 sm:grid-cols-2 text-xs">
         <div>
           <div className="mb-1 font-semibold text-ink-2">A-book trades today ({herMarks.length})</div>
@@ -214,12 +230,30 @@ export function MirrorPnlCard() {
             <ul className="space-y-0.5">
               {herMarks.map((m, i) => (
                 <li key={i}>
-                  <span className="text-muted">{timeET(m.t)}</span> <span className={m.buy ? "text-gain" : "text-loss"}>{m.text}</span>
+                  <span className="text-muted">{timeET(m.t)}</span> <span className={m.buy ? "text-gain" : "text-loss"}>{m.text}</span>{" "}
+                  <button type="button" className="text-muted underline" title="Leave this fill out of the stats" onClick={() => void skip("her", m.id, true)}>
+                    leave out
+                  </button>
                 </li>
               ))}
             </ul>
           ) : (
             <div className="text-muted">None</div>
+          )}
+          {(d.her.skipped ?? []).length > 0 && (
+            <ul className="mt-2 space-y-0.5 border-t border-border/50 pt-1">
+              <li className="text-muted">Left out of the stats:</li>
+              {d.her.skipped.map((f) => (
+                <li key={f.id}>
+                  <span className="text-muted line-through">
+                    {timeET(f.at)} {f.side} {f.qty} {f.symbol} @ {f.price}
+                  </span>{" "}
+                  <button type="button" className="text-accent underline" onClick={() => void skip("her", f.id, false)}>
+                    count again
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
         <div>
@@ -230,12 +264,32 @@ export function MirrorPnlCard() {
             <ul className="space-y-0.5">
               {myMarks.map((m, i) => (
                 <li key={i}>
-                  <span className="text-muted">{timeET(m.t)}</span> <span className={m.buy ? "text-gain" : "text-loss"}>{m.text}</span>
+                  <span className="text-muted">{timeET(m.t)}</span> <span className={m.buy ? "text-gain" : "text-loss"}>{m.text}</span>{" "}
+                  {m.id && (
+                    <button type="button" className="text-muted underline" title="Leave this order out of the stats" onClick={() => void skip("mine", m.id!, true)}>
+                      leave out
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
           ) : (
             <div className="text-muted">None</div>
+          )}
+          {(d.mine.skipped ?? []).length > 0 && (
+            <ul className="mt-2 space-y-0.5 border-t border-border/50 pt-1">
+              <li className="text-muted">Left out of the stats:</li>
+              {d.mine.skipped.map((t) => (
+                <li key={t.key}>
+                  <span className="text-muted line-through">
+                    {timeET(t.at)} {(t.instruction ?? t.side).replace(/_/g, " ")} {t.shares} {t.symbol} @ {t.price}
+                  </span>{" "}
+                  <button type="button" className="text-accent underline" onClick={() => void skip("mine", t.key, false)}>
+                    count again
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
           <div className="mt-1 text-muted">{d.kind === "live" ? "Prices are your actual Schwab fills." : "Dry run: prices are the quote when the order would have been sent (ask for buys, bid for sells)."}</div>
         </div>

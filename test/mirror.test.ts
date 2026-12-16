@@ -13,6 +13,10 @@ import {
   herOrdersIn,
   parseHHMM,
   pastCutoff,
+  absorbHerFills,
+  keptHerFills,
+  noSkip,
+  toggleHerSkip,
   diffPositions,
   emptyLegs,
   legSymbol,
@@ -953,5 +957,31 @@ describe("workingOrders: bracket legs", () => {
     const got = workingOrders([flatLeg, bracket, old, other], ["TQQQ"]);
     expect(got.map((o) => o.id).sort()).toEqual(["sl1", "tp1"]);
     expect(got.find((o) => o.id === "sl1")).toMatchObject({ type: "stop", stop: 44.1, side: "sell", qty: 1, filled: 0 });
+  });
+});
+
+describe("trades left out of the stats", () => {
+  const entry = { id: "e1", symbol: "TQQQ", side: "sell_short", qty: 1 };
+  it("leaving out an open A-book entry carries its position, and its closing fill is left out when it arrives", () => {
+    const skip = toggleHerSkip(noSkip(), entry, true);
+    expect(skip.her).toEqual({ e1: 1 });
+    expect(skip.herCarry.TQQQ).toBe(-1);
+    expect(keptHerFills([{ id: "a", qty: 1 }, { id: "e1", qty: 1 }], skip).map((f) => f.id)).toEqual(["a"]);
+    // The next day: an add in the same direction is counted; the buy that closes the left-out share isn't.
+    const r = absorbHerFills(skip, [
+      { id: "n1", symbol: "TQQQ", side: "sell_short", qty: 1 },
+      { id: "n2", symbol: "TQQQ", side: "buy", qty: 2 },
+      { id: "n3", symbol: "TQQQ", side: "buy", qty: 1 },
+    ]);
+    expect(r.absorbed).toEqual([{ id: "n2", symbol: "TQQQ", qty: 1 }]);
+    expect(r.skip.herCarry.TQQQ).toBe(0);
+    expect(keptHerFills([{ id: "n1", qty: 1 }, { id: "n2", qty: 2 }, { id: "n3", qty: 1 }], r.skip)).toEqual([{ id: "n1", qty: 1 }, { id: "n2", qty: 1 }, { id: "n3", qty: 1 }]);
+  });
+  it("putting it back undoes it, and leaving out both sides of a closed trade carries nothing", () => {
+    const skip = toggleHerSkip(noSkip(), entry, true);
+    expect(toggleHerSkip(skip, entry, false)).toEqual({ mine: [], her: {}, herCarry: { TQQQ: 0 } });
+    const both = toggleHerSkip(skip, { id: "x1", symbol: "TQQQ", side: "buy", qty: 1 }, true);
+    expect(both.herCarry.TQQQ).toBe(0);
+    expect(absorbHerFills(both, [{ id: "n", symbol: "TQQQ", side: "buy", qty: 1 }]).absorbed).toEqual([]);
   });
 });

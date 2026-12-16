@@ -1366,3 +1366,49 @@ export function workingOrders(rows: AlpacaOrderRow[], symbols: string[]): HerOpe
   for (const r of rows) walk(r);
   return [...out.values()];
 }
+
+// ---- Trades left out of the stats ----
+
+/** Trades the stats leave out: my Schwab order ids; A-book fill id -> shares of it left out; and, per ticker, the
+ * signed size of a left-out A-book position that is still open (its closing fills are left out as they arrive). */
+export interface StatsSkip {
+  mine: string[];
+  her: Record<string, number>;
+  herCarry: Record<string, number>;
+}
+export const noSkip = (): StatsSkip => ({ mine: [], her: {}, herCarry: {} });
+const signedQty = (f: { side: string; qty: number }) => (f.side.toLowerCase() === "buy" ? f.qty : -f.qty);
+
+/** A-book fills as the stats count them: left-out shares removed (a fill left out whole is dropped). */
+export function keptHerFills<T extends { id: string; qty: number }>(fills: T[], skip: StatsSkip): T[] {
+  return fills.map((f) => ({ ...f, qty: f.qty - Math.min(f.qty, skip.her[f.id] ?? 0) })).filter((f) => f.qty > 0);
+}
+
+/** Leave an A-book fill out of the stats, or put it back: its shares join (or leave) the open left-out position. */
+export function toggleHerSkip(skip: StatsSkip, f: { id: string; symbol: string; side: string; qty: number }, on: boolean): StatsSkip {
+  const her = { ...skip.her };
+  const had = Math.min(f.qty, her[f.id] ?? 0);
+  const want = on ? f.qty : 0;
+  if (want) her[f.id] = want;
+  else delete her[f.id];
+  const sign = f.side.toLowerCase() === "buy" ? 1 : -1;
+  const carry = (skip.herCarry[f.symbol] ?? 0) + sign * (want - had);
+  return { ...skip, her, herCarry: { ...skip.herCarry, [f.symbol]: carry } };
+}
+
+/** New A-book fills that close a left-out position still open: left out too (up to its size). */
+export function absorbHerFills(skip: StatsSkip, fills: { id: string; symbol: string; side: string; qty: number }[]): { skip: StatsSkip; absorbed: { id: string; symbol: string; qty: number }[] } {
+  const her = { ...skip.her };
+  const herCarry = { ...skip.herCarry };
+  const absorbed: { id: string; symbol: string; qty: number }[] = [];
+  for (const f of fills) {
+    const c = herCarry[f.symbol] ?? 0;
+    const q = signedQty(f);
+    if (!c || !q || Math.sign(q) === Math.sign(c) || f.id in her) continue;
+    const take = Math.min(Math.abs(q), Math.abs(c));
+    her[f.id] = take;
+    herCarry[f.symbol] = c + Math.sign(q) * take;
+    absorbed.push({ id: f.id, symbol: f.symbol, qty: take });
+  }
+  return { skip: { ...skip, her, herCarry }, absorbed };
+}
