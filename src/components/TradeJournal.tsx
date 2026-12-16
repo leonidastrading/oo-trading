@@ -164,6 +164,14 @@ export function TradeJournal({ trades, today }: { trades: JournalTrade[]; today:
                       </RadarChart>
                     </ResponsiveContainer>
                   </div>
+                  <dl className="mb-3 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+                    {s.score.axes.map((a) => (
+                      <div key={a.name} className="flex justify-between gap-2">
+                        <dt className="text-ink-2">{a.name}</dt>
+                        <dd className="font-semibold tabular-nums">{a.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
                   <div className="text-4xl font-bold">{s.score.total}</div>
                   <div className="relative mt-2 h-2 rounded-full bg-border">
                     <div className="h-2 rounded-full bg-spot" style={{ width: `${s.score.total}%` }} />
@@ -309,8 +317,8 @@ export function TradeJournal({ trades, today }: { trades: JournalTrade[]; today:
           </div>
           <p className="text-xs text-muted">
             A trade is one entry, from its opening order until all of it is closed or expired, net of fees, dated the day its last piece closed. Edge score is this
-            site&apos;s own 0–100 rating: the average of six parts, each scored against a fixed bar. Win % (60% = 100), profit factor (2.5 = 100), average win ÷ average
-            loss (2.5 = 100), recovery (net ÷ largest drop from a high; 3.5 = 100), day win % (60% = 100) and consistency (how little the profit depends on the single
+            site&apos;s own 0–100 rating: the average of six parts, each scored 0–100 against a fixed bar (0 is a real score, not missing data). Win % (60% = 100), profit factor (2.5 = 100), average win ÷ average
+            loss (2.5 = 100), recovery (net ÷ largest drop from a high; 3.5 = 100, 0 when the net is a loss), day win % (60% = 100) and consistency (how little the profit depends on the single
             best day).
           </p>
         </>

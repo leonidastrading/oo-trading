@@ -96,8 +96,8 @@ export function edgeScore(s: Omit<JournalStats, "score">): JournalStats["score"]
   const winSum = winDays.reduce((n, d) => n + d.pl, 0);
   const axes = [
     { name: "Win %", value: clamp((s.winPct ?? 0) / 60) },
-    { name: "Profit factor", value: s.profitFactor === null ? (s.net > 0 ? 1 : 0) : clamp((s.profitFactor - 1) / 1.5) },
-    { name: "Avg win/loss", value: s.winLoss === null ? (s.wins ? 1 : 0) : clamp((s.winLoss - 0.5) / 2) },
+    { name: "Profit factor", value: s.profitFactor === null ? (s.net > 0 ? 1 : 0) : clamp(s.profitFactor / 2.5) },
+    { name: "Avg win/loss", value: s.winLoss === null ? (s.wins ? 1 : 0) : clamp(s.winLoss / 2.5) },
     { name: "Recovery", value: s.recovery === null ? (s.net > 0 ? 1 : 0) : clamp(s.recovery / 3.5) },
     { name: "Day win %", value: clamp((s.dayWinPct ?? 0) / 60) },
     { name: "Consistency", value: winSum > 0 ? clamp(1 - (best / winSum - 0.1) / 0.6) : 0 },
