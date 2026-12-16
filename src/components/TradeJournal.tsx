@@ -6,7 +6,6 @@ import { journalStats, monthGrid, type JournalTrade } from "@/lib/journal";
 import { money, plClass } from "./format";
 import { usePref } from "./usePref";
 
-type Kind = "all" | "option" | "stock";
 type Range = "all" | "30d" | "month";
 
 const compact = (v: number) => (Math.abs(v) >= 1000 ? `${v < 0 ? "−" : ""}$${(Math.abs(v) / 1000).toFixed(Math.abs(v) >= 10000 ? 0 : 1)}k` : money(v));
@@ -67,14 +66,33 @@ function Stat({ label, value, sub, tone, children }: { label: string; value: str
   );
 }
 
+const SPX = "SPX|option";
+const DEFAULT_PICK = [SPX];
+const instrumentKey = (t: JournalTrade) => `${t.symbol}|${t.kind}`;
+const instrumentLabel = (k: string) => {
+  const [sym, kind] = k.split("|");
+  return `${sym} ${kind === "option" ? "options" : "stock"}`;
+};
+
 /** Trade journal: win rates, profit factor, edge score, running and daily P/L, recent trades and a month calendar. */
 export function TradeJournal({ trades, today }: { trades: JournalTrade[]; today: string }) {
-  const [kind, setKind] = usePref<Kind>("journal-kind", "all", (v) => v === "all" || v === "option" || v === "stock");
+  // Which instruments count: SPX options unless others are switched on.
+  const [picked, setPicked] = usePref<string[]>("journal-instruments", DEFAULT_PICK, (v) => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string"));
   const [range, setRange] = usePref<Range>("journal-range", "all", (v) => v === "all" || v === "30d" || v === "month");
   const [month, setMonth] = useState(today.slice(0, 7));
   const [showAll, setShowAll] = useState(false);
 
-  const byKind = useMemo(() => trades.filter((t) => kind === "all" || t.kind === kind), [trades, kind]);
+  const instruments = useMemo(() => {
+    const keys = new Set(trades.map(instrumentKey));
+    keys.add(SPX);
+    return [...keys].sort((x, y) => (x === SPX ? -1 : y === SPX ? 1 : x.localeCompare(y)));
+  }, [trades]);
+  const all = instruments.every((k) => picked.includes(k));
+  const toggle = (k: string) => {
+    const next = picked.includes(k) ? picked.filter((x) => x !== k) : [...picked, k];
+    setPicked(next.length ? next : [SPX]);
+  };
+  const byKind = useMemo(() => trades.filter((t) => picked.includes(instrumentKey(t))), [trades, picked]);
   const shown = useMemo(() => {
     if (range === "all") return byKind;
     const from = range === "month" ? `${today.slice(0, 7)}-01` : new Date(Date.parse(`${today}T12:00:00Z`) - 30 * 86_400_000).toISOString().slice(0, 10);
@@ -89,7 +107,6 @@ export function TradeJournal({ trades, today }: { trades: JournalTrade[]; today:
     const [y, m] = month.split("-").map(Number);
     setMonth(new Date(Date.UTC(y, m - 1 + d, 1)).toISOString().slice(0, 7));
   };
-  const hasBoth = trades.some((t) => t.kind === "option") && trades.some((t) => t.kind === "stock");
   const list = showAll ? shown : shown.slice(0, 10);
 
   return (
@@ -97,7 +114,18 @@ export function TradeJournal({ trades, today }: { trades: JournalTrade[]; today:
       <div className="flex flex-wrap items-center gap-2 border-b border-ink/60 pb-2">
         <h2 className="text-xl font-bold">Trade journal</h2>
         <div className="ml-auto flex flex-wrap gap-2">
-          {hasBoth && <Chips value={kind} set={setKind} options={[["all", "All"], ["option", "Options"], ["stock", "Stocks"]]} />}
+          {instruments.length > 1 && (
+            <div className="flex flex-wrap overflow-hidden rounded-lg border border-border text-xs" role="group" aria-label="Instruments shown">
+              {instruments.map((k) => (
+                <button key={k} type="button" aria-pressed={picked.includes(k)} onClick={() => toggle(k)} className={`px-2.5 py-1 font-semibold ${picked.includes(k) ? "bg-accent text-page" : "text-ink-2 hover:text-ink"}`}>
+                  {instrumentLabel(k)}
+                </button>
+              ))}
+              <button type="button" aria-pressed={all} onClick={() => setPicked(all ? [SPX] : instruments)} className={`border-l border-border px-2.5 py-1 font-semibold ${all ? "bg-accent text-page" : "text-ink-2 hover:text-ink"}`}>
+                All
+              </button>
+            </div>
+          )}
           <Chips value={range} set={setRange} options={[["all", "All time"], ["30d", "30 days"], ["month", "This month"]]} />
         </div>
       </div>
