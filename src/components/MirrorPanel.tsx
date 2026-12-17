@@ -275,7 +275,7 @@ export function MirrorPanel() {
                 last={v.cutoffLast}
                 busy={busy}
                 passed={v.cutoffActive ? "passed today: positions closed, nothing new until tomorrow" : null}
-                help="each day at this time, close whatever the mirror still holds at market and open nothing new until tomorrow"
+                help="each day at this time, close whatever the mirror still holds at market and open nothing new until tomorrow; a position closed this way is not re-entered until the A-book has closed it"
                 save={(t) => run({ action: "cutoff", cutoff: t }, t ? `Positions close at ${hm12(t)} ET` : "Auto-close of positions off")}
               />
               <TimedSwitch
@@ -564,6 +564,9 @@ export function MirrorPanel() {
                         <button className="text-xs text-accent underline" onClick={() => setLegDraft(Object.fromEntries(Object.keys(v.legs).map((k) => [k, String(v.legs[k])])))}>
                           Edit the mirror&apos;s share counts
                         </button>
+                      )}
+                      {(v.stayOut ?? []).length > 0 && (
+                        <span className="text-xs text-warn">Staying out of {v.stayOut.join(", ")}: the cutoff closed it and the A-book still holds that position. Copying resumes with the A-book&apos;s next entry.</span>
                       )}
                     </div>
                   </div>

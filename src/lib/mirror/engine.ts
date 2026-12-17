@@ -149,6 +149,8 @@ export interface MirrorState {
   cutoffDoneOn: string | null;
   /** The last time set for the cutoff, kept while it is off so the switch turns it back on at the same time. */
   cutoffLast?: string | null;
+  /** Legs the cutoff closed while the A-book still held the position: not re-entered until the A-book is flat there. */
+  cutoffOut?: Record<string, true>;
   /** Daily time "HH:MM" (ET, 24h) to cancel the mirror's resting exit orders and place none until tomorrow. */
   ordersCutoff?: string | null;
   ordersCutoffLast?: string | null;
@@ -376,6 +378,8 @@ async function loadTrades(): Promise<MirrorTrade[]> {
 }
 /** A ledger trade's key for leaving it out of the stats: its Schwab order id (a dry-run trade: its time). */
 const tradeKey = (t: Pick<MirrorTrade, "orderId" | "at">) => (t.orderId ? String(t.orderId) : `t${t.at}`);
+/** The A-book's shares on a leg's side: its long for "X+", its short for "X-". */
+const herSideOf = (leg: string, positions: Positions) => Math.max(0, (leg.endsWith("+") ? 1 : -1) * (positions[legHer(leg)] ?? 0));
 const skipOf = (s: MirrorState): StatsSkip => ({ ...noSkip(), ...(s.statsSkip ?? {}) });
 /** The trade ledger as the stats count it: without my orders left out of the stats. */
 async function statTrades(s: MirrorState): Promise<MirrorTrade[]> {
@@ -1083,6 +1087,7 @@ async function reconcile(ctx: Ctx, positions: Positions, prices: Record<string, 
   const queued = mode === "approve" ? new Set((await loadPending()).map((p) => p.intent.leg)) : new Set<string>();
   for (const leg of legKeys(u)) {
     if (touched.has(leg) || queued.has(leg) || (s.legRetryAt[leg] ?? 0) > Date.now() || leg in (s.tpHold ?? {}) || leg in (s.tpRest ?? {})) continue;
+    const stayOut = leg in (s.cutoffOut ?? {});
     const her = legHer(leg);
     const held = s.legs[leg] ?? 0;
     const want = legShouldHold(leg, positions[her] ?? 0, held, s.legEntry[leg], proportional, ctx.sizing.mode === "multiplier" ? ctx.sizing.multiplier : undefined);
@@ -1094,10 +1099,10 @@ async function reconcile(ctx: Ctx, positions: Positions, prices: Record<string, 
     let intent: Intent;
     if (want.target === "open") {
       // In approve mode only closes are caught up (an open you rejected isn't asked again every minute).
-      if (noOpens || mode === "approve") continue;
+      if (noOpens || stayOut || mode === "approve") continue;
       intent = { ...base, side: short ? "SELL_SHORT" : "BUY", open: true, shares: null, adds: 1, entry: { order: null, herLot: want.herSide, at: Date.now() }, why: `check: A-book ${what} ${her} is ${want.herSide}, you have none` };
     } else if (want.target > held) {
-      if (noOpens || mode === "approve") continue;
+      if (noOpens || stayOut || mode === "approve") continue;
       intent = { ...base, side: short ? "SELL_SHORT" : "BUY", open: true, shares: null, fixedShares: want.target - held, adds: 1, why: `check: A-book ${what} ${her} is ${want.herSide}, you should hold ${want.target} (have ${held})` };
     } else {
       intent = { ...base, side: short ? "BUY_TO_COVER" : "SELL", open: false, shares: held - want.target, why: `check: A-book ${what} ${her} is ${want.herSide}, you should hold ${want.target} (have ${held})` };
@@ -1129,7 +1134,7 @@ async function inStep(): Promise<boolean> {
     const held = s.legs[leg] ?? 0;
     const w = legShouldHold(leg, positions[legHer(leg)] ?? 0, held, s.legEntry?.[leg], proportional, sizing.mode === "multiplier" ? sizing.multiplier : undefined);
     if (w.target === null || w.target === held) return true;
-    return noBuys && (w.target === "open" || w.target > held);
+    return (noBuys || leg in (s.cutoffOut ?? {})) && (w.target === "open" || w.target > held);
   });
 }
 
@@ -1324,15 +1329,34 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron", h
           intents.push({ ...i, open: false, side: sellSide, shares: -step.delta, why: `${i.why} → you ${step.target}` });
         } else log.add(`${i.why}: your ${i.symbol} stays at ${held} (in proportion)`);
       }
+      // Stay out: a position the cutoff closed isn't re-entered (not the next morning either) while the A-book
+      // still holds it; once the A-book is flat there, its next entry is followed as usual.
+      if (s.cutoffOut === undefined) {
+        // First run with this rule: a cutoff that already closed a position the A-book still holds.
+        s.cutoffOut = {};
+        if (s.cutoffDoneOn) for (const leg of legKeys(u)) if (herSideOf(leg, positions) > 0 && !(s.legs[leg] ?? 0)) s.cutoffOut[leg] = true;
+      }
+      for (const leg of Object.keys(s.cutoffOut)) {
+        if (herSideOf(leg, positions) > 0) continue;
+        delete s.cutoffOut[leg];
+        log.add(`The A-book closed its ${leg.endsWith("+") ? "long" : "short"} ${legHer(leg)} (the one the cutoff took you out of): its next entry is followed again`);
+      }
       // Daily cutoff: once past it, close the mirror's positions (once a day) and open nothing new until tomorrow.
       if (pastCutoff(sessionNow(), s.cutoff)) {
         if (s.cutoffDoneOn !== today() && marketSession(sessionNow()) !== "closed") {
           s.cutoffDoneOn = today();
+          const heldBefore = legKeys(u).filter((leg) => (s.legs[leg] ?? 0) > 0);
           const f = await flattenCore(c, s, log, mode === "dry_run" ? "dry_run" : "auto", false, `Daily cutoff ${s.cutoff} ET: closing the mirror's positions`);
           log.add(`Daily cutoff ${s.cutoff} ET: ${f.sold} symbol(s) closed${f.failed ? `, ${f.failed} failed (check Schwab)` : ""}; no new positions until tomorrow`, f.failed ? "error" : "warn");
+          for (const leg of heldBefore) if (!(s.legs[leg] ?? 0) && herSideOf(leg, positions) > 0) s.cutoffOut[leg] = true;
         }
         for (const i of intents.filter((x) => x.open)) log.add(`After the ${s.cutoff} ET cutoff: not opening ${i.symbol} (${i.why})`, "warn");
         intents = intents.filter((x) => !x.open);
+      }
+      {
+        const out = intents.filter((x) => x.open && x.leg in (s.cutoffOut ?? {}));
+        for (const i of out) log.add(`Staying out of ${i.symbol}: the cutoff closed this position and the A-book still holds it (${i.why})`, "warn");
+        if (out.length) intents = intents.filter((x) => !out.includes(x));
       }
       // Entry window: outside it, no new positions or adds; closes still follow her.
       if (outsideEntryWindow(sessionNow(), s.entryWindow)) {
@@ -1935,6 +1959,8 @@ export interface MirrorView {
   cutoff: string | null;
   cutoffActive: boolean;
   cutoffLast: string | null;
+  /** Tickers the mirror is staying out of until the A-book closes the position the cutoff took it out of. */
+  stayOut: string[];
   ordersCutoff: string | null;
   ordersCutoffActive: boolean;
   ordersCutoffLast: string | null;
@@ -2123,6 +2149,7 @@ export async function mirrorView(): Promise<MirrorView> {
     cutoff: s.cutoff,
     cutoffActive: pastCutoff(sessionNow(), s.cutoff),
     cutoffLast: s.cutoffLast ?? s.cutoff ?? null,
+    stayOut: [...new Set(Object.keys(s.cutoffOut ?? {}).map((leg) => legHer(leg)))],
     ordersCutoff: s.ordersCutoff ?? null,
     ordersCutoffActive: pastCutoff(sessionNow(), s.ordersCutoff ?? null),
     ordersCutoffLast: s.ordersCutoffLast ?? s.ordersCutoff ?? null,
