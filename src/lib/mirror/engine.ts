@@ -156,6 +156,8 @@ export interface MirrorState {
   ordersCutoffLast?: string | null;
   /** Trades left out of the stats (see StatsSkip). Display only: trading never reads it. */
   statsSkip?: StatsSkip;
+  /** The one-time Dec 16 leave-out has run. */
+  statsSeed1216?: boolean;
   /** Entry window (ET): open and add only between these times; closes always follow her. Null = any time. */
   entryWindow?: EntryWindow | null;
   /** Her recent orders (by Alpaca order id): filled so far and shares sized for them. */
@@ -1222,6 +1224,28 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron", h
         if (!((s.lastFillAt[f.symbol] ?? 0) >= f.at)) {
           s.lastFillAt[f.symbol] = f.at;
           s.lastFillPrice[f.symbol] = f.price;
+        }
+      }
+      // One time (asked for on Dec 16): leave that day's last trade out of the stats on both sides. Mine: the
+      // 3:34 PM buy and the 4:01 PM cutoff sale. The A-book's: its 3:34 PM short entry, still open.
+      if (!s.statsSeed1216) {
+        s.statsSeed1216 = true;
+        try {
+          const day = await herFills(c, "2026-12-16T05:00:00Z", ["TQQQ"]);
+          const f = day.find((x) => x.symbol === "TQQQ" && x.side.toLowerCase().startsWith("sell") && Number(x.price) === 45.79 && x.transaction_time.startsWith("2026-12-16T20:34"));
+          let skip = skipOf(s);
+          skip = { ...skip, mine: [...new Set([...skip.mine, "1009035515601", "1009036392796"])] };
+          if (f && !skip.her[f.id]) {
+            skip = toggleHerSkip(skip, { id: f.id, symbol: f.symbol, side: f.side, qty: Number(f.qty) || 0 }, true);
+            const pos = positions.TQQQ ?? 0;
+            const carry = skip.herCarry.TQQQ ?? 0;
+            skip.herCarry.TQQQ = Math.sign(carry) === Math.sign(pos) ? Math.sign(carry) * Math.min(Math.abs(carry), Math.abs(pos)) : 0;
+          }
+          s.statsSkip = skip;
+          log.add(`Left out of the stats: my 3:34 PM buy and 4:01 PM sale of 100 TQQQ${f ? ", and the A-book's 3:34 PM short entry (its close will be left out too)" : " (the A-book's 3:34 PM entry wasn't found: use its \"leave out\" link)"}`, "warn");
+        } catch (e) {
+          s.statsSeed1216 = false;
+          log.add(`Couldn't leave the Dec 16 trade out of the stats yet: ${(e as Error).message}`, "error");
         }
       }
       // Stats only: fills closing an A-book position left out of the stats are left out too.
