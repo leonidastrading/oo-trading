@@ -151,6 +151,8 @@ export interface MirrorState {
   cutoffLast?: string | null;
   /** Legs the cutoff closed while the A-book still held the position: not re-entered until the A-book is flat there. */
   cutoffOut?: Record<string, true>;
+  /** Legs out of line with the A-book: since when, and whether the phone alert went out. */
+  mismatch?: Record<string, { since: number; alerted?: boolean }>;
   /** Daily time "HH:MM" (ET, 24h) to cancel the mirror's resting exit orders and place none until tomorrow. */
   ordersCutoff?: string | null;
   ordersCutoffLast?: string | null;
@@ -1372,7 +1374,12 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron", h
           const heldBefore = legKeys(u).filter((leg) => (s.legs[leg] ?? 0) > 0);
           const f = await flattenCore(c, s, log, mode === "dry_run" ? "dry_run" : "auto", false, `Daily cutoff ${s.cutoff} ET: closing the mirror's positions`);
           log.add(`Daily cutoff ${s.cutoff} ET: ${f.sold} symbol(s) closed${f.failed ? `, ${f.failed} failed (check Schwab)` : ""}; no new positions until tomorrow`, f.failed ? "error" : "warn");
-          for (const leg of heldBefore) if (!(s.legs[leg] ?? 0) && herSideOf(leg, positions) > 0) s.cutoffOut[leg] = true;
+          for (const leg of heldBefore) {
+            if ((s.legs[leg] ?? 0) || !(herSideOf(leg, positions) > 0)) continue;
+            s.cutoffOut[leg] = true;
+            // Known at once: the phone alert doesn't wait out the usual minute.
+            (s.mismatch ??= {})[leg] = { since: 0 };
+          }
         }
         for (const i of intents.filter((x) => x.open)) log.add(`After the ${s.cutoff} ET cutoff: not opening ${i.symbol} (${i.why})`, "warn");
         intents = intents.filter((x) => !x.open);
@@ -1421,6 +1428,43 @@ export async function pollMirror(source: "cron" | "stream" | "check" = "cron", h
       await fixLots(newFills);
       if (marketSession(sessionNow()) !== "closed") await reconcile(ctx, positions, prices, u, touched, proportional, source === "cron");
       if (s.stopTp || s.targetStop || Object.keys(s.tp ?? {}).length || Object.keys(s.tpRest ?? {}).length) await tpReconcile(ctx, positions, herOpen, u);
+      // Phone alert when a leg has been out of line with the A-book for a minute (and again when it is back).
+      s.mismatch ??= {};
+      for (const leg of legKeys(u)) {
+        const held = s.legs[leg] ?? 0;
+        const w = legShouldHold(leg, positions[legHer(leg)] ?? 0, held, s.legEntry[leg], proportional, ctx.sizing.mode === "multiplier" ? ctx.sizing.multiplier : undefined);
+        const sym = legTarget(leg, s.direction, u).symbol;
+        const what = `${leg.endsWith("+") ? "long" : "short"} ${w.herSide} ${legHer(leg)}`;
+        const m = s.mismatch[leg];
+        if (w.target === null || w.target === held) {
+          if (m?.alerted) {
+            log.add(`Back in line with the A-book in ${sym}`);
+            if (mode !== "dry_run") await alertSoon(`mirror-inline-${leg}`, "Mirror back in line", `${sym}: you hold ${held}, as the A-book's position says you should.`, { throttleMs: 60_000 });
+          }
+          delete s.mismatch[leg];
+          continue;
+        }
+        const cur = (s.mismatch[leg] = m ?? { since: Date.now() });
+        if (cur.alerted || Date.now() - cur.since < 60_000) continue;
+        cur.alerted = true;
+        const why =
+          leg in (s.cutoffOut ?? {})
+            ? "the cutoff closed your position; staying out until the A-book closes this one"
+            : leg in (s.tpHold ?? {}) || leg in (s.tpRest ?? {})
+              ? "your resting exit filled and the A-book's hasn't"
+              : mode === "approve"
+                ? "waiting for your approval"
+                : w.target !== "open" && w.target < held
+                  ? "the mirror keeps trying to close; check Schwab"
+                  : pastCutoff(sessionNow(), s.cutoff)
+                    ? "past today's cutoff, nothing new is opened"
+                    : outsideEntryWindow(sessionNow(), s.entryWindow)
+                      ? "outside the entry window"
+                      : "the mirror keeps trying; check Schwab";
+        const text = `A-book is ${w.herSide ? what : `flat ${legHer(leg)}`}; you hold ${held} ${sym}${typeof w.target === "number" ? ` (should be ${w.target})` : ""}: ${why}.`;
+        log.add(`Out of line with the A-book: ${text}`, "warn");
+        if (mode !== "dry_run") await alertSoon(`mirror-mismatch-${leg}`, "Mirror out of line with A-book", text, { throttleMs: 60_000, high: true });
+      }
       s.her = { ...positions };
       for (const k of Object.keys(s.her)) if (!u.symbols.includes(k)) delete s.her[k];
       status(`Running: ${s.direction} A-book trades (${mode.replace("_", " ")})`, "info");
