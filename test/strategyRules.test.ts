@@ -31,12 +31,26 @@ describe("book strategy rules", () => {
     expect(classifyBookEntry(ic(25, 100), d, 810)).toBe("8SMA IC");
     expect(classifyBookEntry(ic(50, 50), d, 815)).toBe("$8 IC");
     expect(classifyBookEntry(ic(100, 100), d, 870)).toBe("5d IC");
-    expect(classifyBookEntry(ic(60, 40), d, 815)).toBeNull();
+    // Other widths: named by the scheduled entry time only (see the Dec 17 test), unnamed at any other time.
+    expect(classifyBookEntry(ic(60, 40), d, 815)).toBe("$8 IC");
+    expect(classifyBookEntry(ic(60, 40), d, 700)).toBeNull();
   });
 
   it("knows the straddle and leaves unknown structures alone", () => {
     const d = "2026-11-02";
     expect(classifyBookEntry([leg("C", 6800, 5, d), leg("P", 6800, 5, d)], d, 875)).toBe("FOMC");
     expect(classifyBookEntry([leg("P", 6800, -5, d)], d, 600)).toBeNull();
+  });
+  it("tells the 13:30 and 13:35 condors by entry time when their wings change (Dec 17, 2026)", () => {
+    const d = "2026-12-17";
+    const l = (pc: "P" | "C", k: number, q: number) => ({ putCall: pc, strike: k, qty: q, expiration: d });
+    const sma = [l("P", 7180, 5), l("P", 7190, -5), l("C", 7210, -5), l("C", 7260, 5)];
+    const fly = [l("P", 7155, 13), l("P", 7185, -13), l("C", 7185, -13), l("C", 7235, 13)];
+    expect(classifyBookEntry(sma, d, 13 * 60 + 30)).toBe("8SMA IC");
+    expect(classifyBookEntry(fly, d, 13 * 60 + 35)).toBe("$8 IC");
+    // The 100 / 100 condor at 13:30 is still the 5d IC, and an odd condor at another time stays unnamed.
+    expect(classifyBookEntry([l("P", 7035, 23), l("P", 7135, -23), l("C", 7230, -23), l("C", 7330, 23)], d, 13 * 60 + 30)).toBe("5d IC");
+    expect(classifyBookEntry(sma, d, 11 * 60)).toBeNull();
+    expect(classifyBookEntry(sma, d)).toBeNull();
   });
 });

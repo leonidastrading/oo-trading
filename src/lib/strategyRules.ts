@@ -5,6 +5,7 @@
 //   Short     9:32–14:30 floating   short call, long call 100 above                   0DTE
 //   8SMA IC   13:30                 iron condor, put wing 25, call wing 100           0DTE
 //   $8 IC     13:35                 iron condor, 50 each side (Dip Add-On: same)      0DTE
+//             (other wing widths at 13:30 / 13:35 are still these two: see classifyBookEntry)
 //   5d IC     13:30 / 14:30         iron condor, 100 each side                        0DTE
 //   BWB       13:50 / 14:20 / 14:50 2× short put, +1 put 30 above, +1 put 45 below    0DTE
 //   2DTE      15:30                 short put, long put 75 below                      2 trading days
@@ -133,6 +134,24 @@ export function bookEntryCandidates(legs: RuleLeg[], entryDate: string): string[
  */
 export function classifyBookEntry(legs: RuleLeg[], entryDate: string, minutes: number | null = null): string | null {
   const candidates = bookEntryCandidates(legs, entryDate);
+  if (!candidates.length && minutes !== null && isCreditCondor(legs, entryDate)) {
+    // The two scheduled iron condors' wings change with their settings (Dec 2026: 8SMA IC 10 / 50, $8 IC an iron
+    // butterfly 30 / 50): a 0DTE credit condor of any other widths is told by its entry time alone.
+    if (minutes >= 13 * 60 + 26 && minutes <= 13 * 60 + 32) return "8SMA IC";
+    if (minutes >= 13 * 60 + 33 && minutes <= 13 * 60 + 39) return "$8 IC";
+  }
   if (candidates.length <= 1 || minutes === null) return candidates[0] ?? null;
   return candidates.find((s) => inWindow(s, minutes)) ?? candidates[0];
+}
+
+/** A 0DTE iron condor or iron butterfly sold for a credit: a put credit spread under a call credit spread, any widths. */
+function isCreditCondor(legs: RuleLeg[], entryDate: string): boolean {
+  const opts = legs.filter((l) => l.putCall && l.strike !== null && l.expiration && l.qty !== 0);
+  if (opts.length !== 4 || opts.some((l) => tradingDte(entryDate, l.expiration!) !== 0)) return false;
+  const size = Math.abs(opts[0].qty);
+  if (opts.some((l) => Math.abs(l.qty) !== size)) return false;
+  const pick = (pc: "P" | "C", sign: number) => opts.filter((l) => l.putCall === pc && Math.sign(l.qty) === sign);
+  const [sp, lp, sc, lc] = [pick("P", -1), pick("P", 1), pick("C", -1), pick("C", 1)];
+  if (sp.length !== 1 || lp.length !== 1 || sc.length !== 1 || lc.length !== 1) return false;
+  return lp[0].strike! < sp[0].strike! && sp[0].strike! <= sc[0].strike! && sc[0].strike! < lc[0].strike!;
 }
