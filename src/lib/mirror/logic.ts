@@ -1205,12 +1205,27 @@ export function herOrderFor(
 /** My take-profit limit (or the rest of it sent at market): it answers her stop, not her last fill. */
 export const isTakeProfit = (t: { why: string }) => /^take-profit/.test(t.why);
 
+/** My resting stop at her profit target: it answers her target filling, not her last fill. */
+export const isTargetStop = (t: { why: string }) => /^stop at A-book profit target/.test(t.why);
+
 /**
  * My trade paired with her fill (see herOrderFor), for the fills table. A catch-up isn't timed. A take-profit pairs
  * only with an exit of hers within 10 s of it (her stop filling); otherwise her stop didn't fill: it keeps her
- * stop price, isn't timed, and says so.
+ * stop price, isn't timed, and says so. A stop at her profit target can fill before her target does (mine
+ * triggers when the price touches it, hers fills when the price trades through): it pairs with her next fill in
+ * that ticker when that is her exit, and isn't timed; until then it keeps her target price.
  */
 export function pairWithHer<T extends MirrorTrade>(t: T, fills: HerFillRow[], dir: Direction): T {
+  if (isTargetStop(t)) {
+    const herBuy = dir === "invert" ? t.side === "SELL" : t.side === "BUY";
+    const next = fills.filter((f) => f.symbol === t.symbol && f.qty > 0 && f.price > 0 && f.at >= t.at - 10_000).sort((a, b) => a.at - b.at)[0];
+    if (!next || (next.side.toLowerCase() === "buy") !== herBuy) {
+      return /hasn't filled/.test(t.why) ? { ...t, herFillAt: null } : { ...t, herFillAt: null, why: `${t.why}; A-book target hasn't filled` };
+    }
+    const group = next.orderId ? fills.filter((f) => f.orderId === next.orderId && f.qty > 0 && f.price > 0) : [next];
+    const qty = group.reduce((n, f) => n + f.qty, 0);
+    return { ...t, herSymbol: t.symbol, herPrice: Math.round((group.reduce((n, f) => n + f.qty * f.price, 0) / qty) * 10000) / 10000, herFillAt: null };
+  }
   const m = herOrderFor(t, fills, dir);
   if (isTakeProfit(t) && (!m || Math.abs(m.at - t.at) > 10_000)) {
     return /didn't fill/.test(t.why) ? { ...t, herFillAt: null } : { ...t, herFillAt: null, why: `${t.why}; A-book stop didn't fill` };

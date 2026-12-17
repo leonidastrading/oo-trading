@@ -985,3 +985,23 @@ describe("trades left out of the stats", () => {
     expect(absorbHerFills(both, [{ id: "n", symbol: "TQQQ", side: "buy", qty: 1 }]).absorbed).toEqual([]);
   });
 });
+
+describe("a stop at the A-book profit target pairs with the A-book's exit, not its entry", () => {
+  const mk = (at: number, side: "BUY" | "SELL", price: number) => ({ at, side, symbol: "TQQQ", shares: 200, price, dry: false, leg: "TQQQ+", why: "stop at A-book profit target 49.82", herPrice: 49.82 }) as unknown as MirrorTrade;
+  const fills = [
+    { at: 1_000, side: "sell_short", qty: 1, symbol: "TQQQ", price: 48.78, orderId: "a" },
+    { at: 2_000, side: "buy", qty: 1, symbol: "TQQQ", price: 49.25, orderId: "b" },
+    { at: 3_000, side: "buy", qty: 1, symbol: "TQQQ", price: 49.25, orderId: "c" },
+    { at: 900_000, side: "sell", qty: 1, symbol: "TQQQ", price: 49.84, orderId: "d" },
+  ];
+  it("my cover fills first; the A-book's target fills minutes later at 49.84", () => {
+    const r = pairWithHer(mk(600_000, "BUY", 49.82), fills, "invert");
+    expect(r.herPrice).toBe(49.84);
+    expect(r.herFillAt).toBeNull();
+  });
+  it("the A-book's target hasn't filled: keeps the target price and says so", () => {
+    const r = pairWithHer(mk(600_000, "BUY", 49.82), fills.slice(0, 3), "invert");
+    expect(r.herPrice).toBe(49.82);
+    expect(r.why).toMatch(/hasn't filled/);
+  });
+});
