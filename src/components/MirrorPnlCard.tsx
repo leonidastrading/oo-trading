@@ -198,6 +198,8 @@ export function MirrorPnlCard() {
                     );
                   }}
                 />
+                {/* a thin line joins the trades in time order; the dots on top carry up / down */}
+                <Line dataKey="pl" name="My trades line" type="linear" stroke="var(--muted)" strokeWidth={2} dot={false} activeDot={false} isAnimationActive={false} />
                 <Scatter dataKey="pl" name="My trades" isAnimationActive={false}>
                   {myTrips.map((x, i) => (
                     <Cell key={i} fill={x.pl >= 0 ? "var(--gain)" : "var(--loss)"} stroke="var(--surface)" strokeWidth={2} />
@@ -208,7 +210,8 @@ export function MirrorPnlCard() {
           </div>
           <div className="text-xs text-muted">
             One dot per closed trade of mine (from flat back to flat), at the time it closed, at its own P/L from my Schwab fills: <span className="text-gain">●</span> up{" "}
-            <span className="text-loss">●</span> down. Not added up, and a position still open isn&apos;t shown.
+            <span className="text-loss">●</span> down, joined by a line in time order. Not added up, and a position still open isn&apos;t shown. Adding to or
+            trimming a position without going flat stays one trade.
           </div>
         </div>
       )}
