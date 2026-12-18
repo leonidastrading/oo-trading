@@ -13,6 +13,7 @@ import {
   herOrdersIn,
   parseHHMM,
   pastCutoff,
+  roundTrips,
   absorbHerFills,
   keptHerFills,
   noSkip,
@@ -1003,5 +1004,21 @@ describe("a stop at the A-book profit target pairs with the A-book's exit, not i
     const r = pairWithHer(mk(600_000, "BUY", 49.82), fills.slice(0, 3), "invert");
     expect(r.herPrice).toBe(49.82);
     expect(r.why).toMatch(/hasn't filled/);
+  });
+});
+
+describe("one point per trade", () => {
+  const f = (at: number, qty: number, price: number) => ({ at, symbol: "TQQQ", qty, price });
+  it("a trade runs from flat to flat; adds average in; a flip closes one and opens the next", () => {
+    const r = roundTrips([f(1, 200, 50), f(2, -200, 50.5), f(3, -100, 51), f(4, -100, 52), f(5, 200, 51), f(6, 300, 51), f(7, -300, 50)]);
+    expect(r.map((x) => [x.t, x.long, x.shares, x.entry, x.exit, x.pl])).toEqual([
+      [2, true, 200, 50, 50.5, 100],
+      [5, false, 200, 51.5, 51, 100],
+      [7, true, 300, 51, 50, -300],
+    ]);
+  });
+  it("shares held from before and a position still open aren't trades", () => {
+    expect(roundTrips([f(1, -100, 50), f(2, 100, 49), f(3, 100, 48)], { TQQQ: 100 })).toEqual([]);
+    expect(roundTrips([f(1, -100, 50), f(2, 100, 49), f(3, -100, 50)], { TQQQ: 100 }).map((x) => x.pl)).toEqual([100]);
   });
 });

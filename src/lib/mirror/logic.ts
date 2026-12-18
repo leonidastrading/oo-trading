@@ -1427,3 +1427,66 @@ export function absorbHerFills(skip: StatsSkip, fills: { id: string; symbol: str
   }
   return { skip: { ...skip, her, herCarry }, absorbed };
 }
+
+// ---- One point per trade ----
+
+export interface RoundTrip {
+  /** When it closed (ms). */
+  t: number;
+  openedAt: number;
+  symbol: string;
+  long: boolean;
+  /** The most shares held in it. */
+  shares: number;
+  entry: number;
+  exit: number;
+  pl: number;
+}
+
+/**
+ * Today's closed trades from fills (signed qty: + bought), one per trip from flat back to flat; a flip closes one
+ * and opens the next. Shares already held before the first fill aren't a trade (their entry isn't known), and a
+ * position still open isn't one yet.
+ */
+export function roundTrips(fills: { at: number; symbol: string; qty: number; price: number }[], start: Record<string, number> = {}): RoundTrip[] {
+  const out: RoundTrip[] = [];
+  const bySym = new Map<string, typeof fills>();
+  for (const f of fills) if (f.qty && f.price > 0) bySym.set(f.symbol, [...(bySym.get(f.symbol) ?? []), f]);
+  for (const [symbol, fs] of bySym) {
+    let pos = start[symbol] ?? 0;
+    let counting = pos === 0;
+    let cost = 0; // shares × entry price of the open trade
+    let bought = 0; // shares that opened it
+    let proceeds = 0; // shares × exit price
+    let peak = 0;
+    let openedAt = 0;
+    let realized = 0;
+    for (const f of [...fs].sort((a, b) => a.at - b.at)) {
+      let q = f.qty;
+      if (pos !== 0 && Math.sign(q) !== Math.sign(pos)) {
+        const closing = Math.min(Math.abs(q), Math.abs(pos));
+        const avg = bought ? cost / bought : 0;
+        realized += closing * (f.price - avg) * Math.sign(pos);
+        proceeds += closing * f.price;
+        const side = Math.sign(pos);
+        pos += Math.sign(q) * closing;
+        q -= Math.sign(q) * closing;
+        if (pos === 0) {
+          if (counting && bought) out.push({ t: f.at, openedAt, symbol, long: side > 0, shares: peak, entry: Math.round((cost / bought) * 10000) / 10000, exit: Math.round((proceeds / bought) * 10000) / 10000, pl: Math.round(realized * 100) / 100 });
+          counting = true;
+          cost = bought = proceeds = peak = realized = 0;
+        }
+      }
+      if (q !== 0) {
+        if (pos === 0) openedAt = f.at;
+        pos += q;
+        if (counting) {
+          cost += Math.abs(q) * f.price;
+          bought += Math.abs(q);
+        }
+        peak = Math.max(peak, Math.abs(pos));
+      }
+    }
+  }
+  return out.sort((a, b) => a.t - b.t);
+}

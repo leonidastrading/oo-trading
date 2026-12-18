@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CartesianGrid, ComposedChart, Legend, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { CartesianGrid, Cell, ComposedChart, Legend, Line, ReferenceLine, ResponsiveContainer, Scatter, Tooltip, XAxis, YAxis } from "recharts";
 import type { MirrorPnl, PnlPoint } from "@/lib/mirror/engine";
-import { HOP_STEPS, hopSegments } from "@/lib/mirror/logic";
+import { HOP_STEPS, hopSegments, roundTrips, type RoundTrip } from "@/lib/mirror/logic";
 import { money, plClass } from "./format";
 
 const timeET = (ms: number) => new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }).format(new Date(ms));
@@ -62,6 +62,9 @@ export function MirrorPnlCard() {
   const kindNote = d.kind === "dry" ? "dry-run trades" : "live trades";
   const myMarks = d.mine.trades.map((t) => ({ t: t.at, y: at(d.mine.curve, t.at), buy: t.side === "BUY", id: t.key ?? null, text: `${(t.instruction ?? t.side).replace(/_/g, " ")} ${t.shares} ${t.symbol} @ ${t.price}` }));
   const herMarks = d.her.fills.map((f) => ({ t: f.at, y: at(d.her.curve, f.at), buy: f.side.toLowerCase() !== "sell", id: f.id, text: `${f.side} ${f.qty} ${f.symbol} @ ${f.price}` }));
+  // One point per closed trade of mine (flat to flat), from the same fills as the lists below.
+  const myTrips = roundTrips(d.mine.trades.filter((t) => t.shares > 0).map((t) => ({ at: t.at, symbol: t.symbol, qty: (t.side === "BUY" ? 1 : -1) * t.shares, price: t.price })));
+  const tripTotal = Math.round(myTrips.reduce((n, x) => n + x.pl, 0) * 100) / 100;
   const diff = (a: number | null, b: number | null) => (a === null || b === null ? null : Math.round((a - b) * 100) / 100);
   const lagTotal = d.mine.trades.reduce((n, t) => n + (t.diff.lagCost ?? 0), 0);
   const anyLag = d.mine.trades.some((t) => t.diff.lagCost !== null);
@@ -156,6 +159,56 @@ export function MirrorPnlCard() {
           <div className="text-xs text-muted">
             Each trade&apos;s P/L ÷ its size (the most shares held in it), added up through the day, so A-book 1,040 shares and my 1 compare
             directly. Marked with 1-minute closes{d.points?.error ? ` (${d.points.error})` : ""}.
+          </div>
+        </div>
+      )}
+      {myTrips.length > 0 && (
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+            <span className="font-semibold text-ink-2">My trades today (P/L of each, in $)</span>
+            <span>
+              <span className="text-muted">
+                {myTrips.length} closed · {myTrips.filter((x) => x.pl > 0).length} up / {myTrips.filter((x) => x.pl < 0).length} down ·{" "}
+              </span>
+              <span className={plClass(tripTotal)}>{money(tripTotal, { sign: true, cents: true })}</span>
+            </span>
+          </div>
+          <div className="h-56 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={myTrips} margin={{ top: 10, right: 12, bottom: 4, left: 4 }}>
+                <CartesianGrid stroke="var(--axis)" strokeOpacity={0.3} vertical={false} />
+                <XAxis dataKey="t" type="number" domain={["dataMin", "dataMax"]} scale="time" tickFormatter={timeET} tick={{ fill: "var(--muted)", fontSize: 11 }} tickLine={false} axisLine={{ stroke: "var(--axis)" }} padding={{ left: 16, right: 16 }} />
+                <YAxis tickFormatter={compact} tick={{ fill: "var(--muted)", fontSize: 11 }} tickLine={false} axisLine={false} width={56} padding={{ top: 10, bottom: 10 }} />
+                <ReferenceLine y={0} stroke="var(--axis)" />
+                <Tooltip
+                  cursor={{ stroke: "var(--axis)", strokeDasharray: "3 3" }}
+                  content={({ active, payload }) => {
+                    const x = active ? (payload?.[0]?.payload as RoundTrip | undefined) : undefined;
+                    if (!x) return null;
+                    return (
+                      <div className="rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs">
+                        <div className="text-ink-2">
+                          {timeET(x.openedAt)} – {timeET(x.t)}
+                        </div>
+                        <div className={`text-sm font-bold ${plClass(x.pl)}`}>{money(x.pl, { sign: true, cents: true })}</div>
+                        <div className="text-ink-2">
+                          {x.long ? "long" : "short"} {x.shares} {x.symbol} · {x.entry.toFixed(2)} → {x.exit.toFixed(2)}
+                        </div>
+                      </div>
+                    );
+                  }}
+                />
+                <Scatter dataKey="pl" name="My trades" isAnimationActive={false}>
+                  {myTrips.map((x, i) => (
+                    <Cell key={i} fill={x.pl >= 0 ? "var(--gain)" : "var(--loss)"} stroke="var(--surface)" strokeWidth={2} />
+                  ))}
+                </Scatter>
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="text-xs text-muted">
+            One dot per closed trade of mine (from flat back to flat), at the time it closed, at its own P/L from my Schwab fills: <span className="text-gain">●</span> up{" "}
+            <span className="text-loss">●</span> down. Not added up, and a position still open isn&apos;t shown.
           </div>
         </div>
       )}
