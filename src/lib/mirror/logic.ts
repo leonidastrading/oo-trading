@@ -1490,3 +1490,20 @@ export function roundTrips(fills: { at: number; symbol: string; qty: number; pri
   }
   return out.sort((a, b) => a.t - b.t);
 }
+
+/**
+ * One record per Schwab order: a later record whose order id an earlier one already has (the same fill booked
+ * twice, or a part fill booked on its own) is dropped. Schwab's fills of that order all go on the first record, so
+ * the repeat would count the shares again. Ids not in `known` (no Schwab fill for them) are left alone.
+ */
+export function oneRecordPerOrder<T extends { orderId?: string | number | null }>(trades: T[], known: (id: string) => boolean): T[] {
+  const seen = new Set<string>();
+  return trades.filter((t) => {
+    if (t.orderId == null || t.orderId === "") return true;
+    const id = String(t.orderId);
+    if (!known(id)) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}

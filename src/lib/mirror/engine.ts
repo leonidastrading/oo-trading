@@ -89,6 +89,7 @@ import {
   dayAccounts,
   accountDayPl,
   tradeAccount,
+  oneRecordPerOrder,
 } from "./logic";
 
 const K = {
@@ -2315,6 +2316,7 @@ export async function mirrorPnl(): Promise<MirrorPnl> {
       for (const f of real.fills) byOrder.set(f.orderId, [...(byOrder.get(f.orderId) ?? []), f]);
       const used = new Set<string>();
       const loose = () => [...byOrder].filter(([id]) => !used.has(id) && !mine.trades.some((t) => String(t.orderId) === id)).map(([id, fs]) => ({ id, time: fs[0].time, symbol: fs[0].symbol, qty: fs.reduce((n, f) => n + f.qty, 0) }));
+      mine.trades = oneRecordPerOrder(mine.trades, (id) => byOrder.has(id));
       mine.trades = mine.trades.map((t) => {
         // Its own order id, or (an OCO's fill, booked under the side that filled) the one fill that fits it.
         const id = t.orderId && byOrder.has(String(t.orderId)) ? String(t.orderId) : t.shares > 0 ? looseFillFor(t, loose()) : null;
