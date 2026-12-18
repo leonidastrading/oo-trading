@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CartesianGrid, Cell, ComposedChart, Legend, Line, ReferenceLine, ResponsiveContainer, Scatter, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, CartesianGrid, Cell, ComposedChart, Legend, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { MirrorPnl, PnlPoint } from "@/lib/mirror/engine";
 import { HOP_STEPS, hopSegments, roundTrips, type RoundTrip } from "@/lib/mirror/logic";
 import { money, plClass } from "./format";
@@ -175,13 +175,14 @@ export function MirrorPnlCard() {
           </div>
           <div className="h-56 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={myTrips} margin={{ top: 10, right: 12, bottom: 4, left: 4 }}>
+              <ComposedChart data={myTrips.map((x, n) => ({ ...x, n }))} margin={{ top: 10, right: 12, bottom: 4, left: 4 }}>
                 <CartesianGrid stroke="var(--axis)" strokeOpacity={0.3} vertical={false} />
-                <XAxis dataKey="t" type="number" domain={["dataMin", "dataMax"]} scale="time" tickFormatter={timeET} tick={{ fill: "var(--muted)", fontSize: 11 }} tickLine={false} axisLine={{ stroke: "var(--axis)" }} padding={{ left: 16, right: 16 }} />
-                <YAxis tickFormatter={compact} tick={{ fill: "var(--muted)", fontSize: 11 }} tickLine={false} axisLine={false} width={56} padding={{ top: 10, bottom: 10 }} />
+                {/* one evenly spaced bar per trade, in the order they closed, labeled with the close time */}
+                <XAxis dataKey="n" type="category" tickFormatter={(n) => timeET(myTrips[Number(n)]?.t ?? 0)} tick={{ fill: "var(--muted)", fontSize: 11 }} tickLine={false} axisLine={{ stroke: "var(--axis)" }} interval="preserveStartEnd" minTickGap={12} />
+                <YAxis tickFormatter={compact} tick={{ fill: "var(--muted)", fontSize: 11 }} tickLine={false} axisLine={false} width={56} />
                 <ReferenceLine y={0} stroke="var(--axis)" />
                 <Tooltip
-                  cursor={{ stroke: "var(--axis)", strokeDasharray: "3 3" }}
+                  cursor={{ fill: "var(--axis)", fillOpacity: 0.15 }}
                   content={({ active, payload }) => {
                     const x = active ? (payload?.[0]?.payload as RoundTrip | undefined) : undefined;
                     if (!x) return null;
@@ -198,19 +199,17 @@ export function MirrorPnlCard() {
                     );
                   }}
                 />
-                {/* a thin line joins the trades in time order; the dots on top carry up / down */}
-                <Line dataKey="pl" name="My trades line" type="linear" stroke="var(--muted)" strokeWidth={2} dot={false} activeDot={false} isAnimationActive={false} />
-                <Scatter dataKey="pl" name="My trades" isAnimationActive={false}>
+                <Bar dataKey="pl" name="My trades" maxBarSize={36} radius={[4, 4, 0, 0]} isAnimationActive={false}>
                   {myTrips.map((x, i) => (
-                    <Cell key={i} fill={x.pl >= 0 ? "var(--gain)" : "var(--loss)"} stroke="var(--surface)" strokeWidth={2} />
+                    <Cell key={i} fill={x.pl >= 0 ? "var(--gain)" : "var(--loss)"} />
                   ))}
-                </Scatter>
+                </Bar>
               </ComposedChart>
             </ResponsiveContainer>
           </div>
           <div className="text-xs text-muted">
-            One dot per closed trade of mine (from flat back to flat), at the time it closed, at its own P/L from my Schwab fills: <span className="text-gain">●</span> up{" "}
-            <span className="text-loss">●</span> down, joined by a line in time order. Not added up, and a position still open isn&apos;t shown. Adding to or
+            One bar per closed trade of mine (from flat back to flat), in the order they closed, at its own P/L from my Schwab fills: <span className="text-gain">■</span> up{" "}
+            <span className="text-loss">■</span> down; the time under a bar is when that trade closed. Not added up, and a position still open isn&apos;t shown. Adding to or
             trimming a position without going flat stays one trade.
           </div>
         </div>
