@@ -14,6 +14,7 @@ import {
   parseHHMM,
   pastCutoff,
   roundTrips,
+  oneRecordPerOrder,
   absorbHerFills,
   keptHerFills,
   noSkip,
@@ -1020,5 +1021,28 @@ describe("one point per trade", () => {
   it("shares held from before and a position still open aren't trades", () => {
     expect(roundTrips([f(1, -100, 50), f(2, 100, 49), f(3, 100, 48)], { TQQQ: 100 })).toEqual([]);
     expect(roundTrips([f(1, -100, 50), f(2, 100, 49), f(3, -100, 50)], { TQQQ: 100 }).map((x) => x.pl)).toEqual([100]);
+  });
+});
+
+describe("one record per Schwab order (Dec 18: the 10:13 take-profit sale booked twice)", () => {
+  // My TQQQ orders that day, as recorded; "tp" was recorded twice under its one Schwab order.
+  const rec = (at: number, qty: number, price: number, orderId: string) => ({ at, symbol: "TQQQ", qty, price, orderId });
+  const recorded = [
+    rec(935, -300, 50.905, "a"), rec(944, 300, 51.5499, "b"), rec(945, 300, 51.3983, "c"), rec(1006, -300, 50.8918, "d"),
+    rec(1006.5, 300, 50.95, "e"), rec(1013, -300, 51.33, "tp"), rec(1013.3, -300, 51.33, "tp"),
+    rec(1014, -300, 51.2401, "f"), rec(1024, 300, 51.79, "g"), rec(1031, -300, 51.765, "h"), rec(1047, 300, 52.3509, "i"), rec(1048, -300, 52.455, "j"),
+  ];
+  it("the repeat is dropped, so the day is 5 closed trades and 1 open", () => {
+    const kept = oneRecordPerOrder(recorded, () => true);
+    expect(kept).toHaveLength(11);
+    const trips = roundTrips(kept);
+    expect(trips.map((x) => x.pl)).toEqual([-193.47, -151.95, 114, -164.97, -175.77]);
+    expect(Math.round(trips.reduce((n, x) => n + x.pl, 0) * 100) / 100).toBe(-572.16);
+    // with the repeat, the chart saw only 3 (the extra sale left a short that never went flat)
+    expect(roundTrips(recorded)).toHaveLength(3);
+  });
+  it("records without an order id, or with one Schwab has no fill for, are kept", () => {
+    const r = [{ orderId: null }, { orderId: "x" }, { orderId: "x" }, { orderId: "y" }, { orderId: "y" }];
+    expect(oneRecordPerOrder(r, (id) => id === "y")).toEqual([{ orderId: null }, { orderId: "x" }, { orderId: "x" }, { orderId: "y" }]);
   });
 });
