@@ -195,6 +195,12 @@ export function MirrorPnlCard() {
                         <div className="text-ink-2">
                           {x.long ? "long" : "short"} {x.shares} {x.symbol} · {x.entry.toFixed(2)} → {x.exit.toFixed(2)}
                         </div>
+                        <div className={plClass(x.pl)}>
+                          {(() => {
+                            const c = ((x.exit - x.entry) * (x.long ? 1 : -1)) * 100;
+                            return `${c > 0 ? "+" : c < 0 ? "−" : ""}${Math.abs(c).toFixed(1)}¢ a share`;
+                          })()}
+                        </div>
                       </div>
                     );
                   }}
